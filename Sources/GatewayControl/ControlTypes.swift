@@ -1,0 +1,100 @@
+import Foundation
+import GatewayCore
+
+public enum ControlVerb: String, Codable, Sendable {
+    case addInstance, readInstance, saveInstance, removeInstance
+    case beginSignIn, finishSignIn, renewAccount
+    case status, setup, start, stop, configure, addAccount, enableAccount, removeAccount, issueKey, revokeKey, revealKey, addManagementKey, setAlias, removeAlias, previewImport, restore
+}
+public struct ControlRequest: Codable, Sendable {
+    public var verb: ControlVerb
+    public var revision: Int?
+    public var fields: [String:String]
+    public init(_ verb: ControlVerb, revision: Int? = nil, fields: [String:String] = [:]) { self.verb = verb; self.revision = revision; self.fields = fields }
+}
+public struct ClientDescription: Identifiable, Codable, Sendable {
+    public var id, name: String; public var consumers: [String]; public var enabled: Bool
+    public init(_ c: GatewayClient) { id = c.id; name = c.name; consumers = c.consumers; enabled = c.enabled }
+}
+public struct ControlSnapshot: Codable, Sendable {
+    public var configured = false, atLogin = false, usage = false, canRevealManagement = false
+    public var state = "Not set up", port = 8317, revision = 0
+    public var runningPort: Int?
+    public var generation: String?
+    public var policy: RoutingPolicy = .roundRobin
+    public var disableCooling: Bool?
+    public var accounts: [GatewayAccount] = []
+    public var clients: [ClientDescription] = []
+    public var aliases: [String:GatewayAlias] = [:]
+    public var renewable = Set<String>(), needsSignIn = Set<String>()
+    public var activity: [GatewayReceipt] = []
+    public var instances:[ManagedInstance] = []
+    public init() {}
+    public init(image s: GatewayImage) {
+        instances=s.remotes ?? []; configured = true; atLogin = s.atLogin; usage = s.usage; canRevealManagement = s.displayManagementKey != nil
+        state = "Stopped"; port = s.port; revision = s.revision; policy = s.policy; accounts = s.accounts
+        clients = s.clients.map(ClientDescription.init); aliases = s.aliases; disableCooling=s.disableCooling
+        renewable = Set(s.grants.compactMap{ id,g in !g.pending && g.refreshToken != nil && g.oauthClientID != nil ? id:nil })
+        needsSignIn = Set(s.grants.compactMap{ id,g in (g.pending && s.rotations?[id]?.received==nil) || (g.kind == .oauth && (g.expires ?? .distantFuture)<Date() && !renewable.contains(id)) ? id:nil })
+    }
+}
+public struct ControlReply: Codable, Sendable {
+    public var snapshot: ControlSnapshot?
+    public var value: String?
+    public var etag:String?
+    public var preview:EasyPreview?
+    public var listener:ListenerInspection?
+    public var message: String?
+    public var error: String?
+    public init(_ snapshot: ControlSnapshot? = nil, value: String? = nil, message: String? = nil, error: String? = nil,preview:EasyPreview? = nil,listener:ListenerInspection? = nil,etag:String? = nil) {
+        self.etag=etag
+        self.preview=preview;self.listener=listener
+        self.snapshot = snapshot; self.value = value; self.message = message; self.error = error
+    }
+}
+public enum GatewayEditor {
+    public static func edit(_ r: ControlRequest, vault: GatewayVault) throws -> String? {
+        guard let rev = r.revision else { throw GatewayError.conflict }
+        let f = r.fields
+        func field(_ k:String) throws -> String {
+            guard let text = f[k], !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, text.utf8.count <= 16384, !text.utf8.contains(0) else { throw GatewayError.invalid }; return text
+        }
+        var reveal: String?
+        try vault.change(rev) { s in
+            switch r.verb {
+            case .configure:
+                if f["port"] != nil || f["usage"] != nil || f["policy"] != nil || f["disableCooling"] != nil {s.configurationYAML=nil}
+                if let raw=f["disableCooling"] { guard let flag=Bool(raw) else {throw GatewayError.invalid}; s.disableCooling=flag }
+                if let raw = f["port"] { guard let port = Int(raw), (1024...65535).contains(port) else { throw GatewayError.invalid }; s.port = port }
+                if let val = f["atLogin"] { guard let v = Bool(val) else { throw GatewayError.invalid }; s.atLogin = v }
+                if let val = f["usage"] { guard let v = Bool(val) else { throw GatewayError.invalid }; s.usage = v }
+                if let val = f["policy"] { guard let p = RoutingPolicy(rawValue:val) else { throw GatewayError.invalid }; s.policy = p }
+            case .issueKey:
+                let name = try field("name"), secret = KeyVerifier.issue()
+                let c = GatewayClient(name:name,consumers:[name],key:secret,pinnedAccount:f["pin"])
+                s.clients.append(c); s.clientSecrets[c.id] = secret; reveal = secret
+            case .revokeKey:
+                guard let i = s.clients.firstIndex(where:{ $0.id == f["id"] }) else { throw GatewayError.invalid }
+                s.clients[i].enabled = false; s.clientSecrets[s.clients[i].id] = nil
+            case .addManagementKey:
+                let key = KeyVerifier.issue(); s.management.append(KeyVerifier(key)); s.displayManagementKey = key; reveal = key
+            case .addAccount:
+                guard let p = GatewayProvider(rawValue:try field("provider")), let k = GrantKind(rawValue:f["kind"] ?? "apiKey") else { throw GatewayError.invalid }
+                let models = (f["models"] ?? "").split(separator:",").map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                var a = GatewayAccount(id:UUID().uuidString,index:UUID().uuidString,name:try field("name"),provider:p,models:models.isEmpty ? nil : models)
+                a.workspace = f["workspace"]; a.project = f["project"]
+                s.accounts.append(a); s.grants[a.id] = .init(k,token:try field("token"))
+            case .enableAccount:
+                guard let i = s.accounts.firstIndex(where:{ $0.id == f["id"] }),let enable = Bool(try field("enabled")) else { throw GatewayError.invalid }; s.accounts[i].enabled = enable
+            case .removeAccount:
+                let id = try field("id"); guard s.rotations?[id] == nil, s.accounts.contains(where:{$0.id == id}), !s.clients.contains(where:{ $0.pinnedAccount == id && $0.enabled }) else { throw GatewayError.conflict }
+                s.accounts.removeAll { $0.id == id }; s.grants[id] = nil; s.cooldowns[id] = nil
+                for i in s.clients.indices where s.clients[i].pinnedAccount == id { s.clients[i].pinnedAccount = nil }
+            case .setAlias: s.aliases[try field("name")] = .init(try field("model"),effort:f["effort"])
+            case .removeAlias: s.aliases[try field("name")] = nil
+            default: throw GatewayError.unsupported
+            }
+        }
+        return reveal
+    }
+}

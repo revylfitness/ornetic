@@ -1,0 +1,15 @@
+.build/
+.swiftpm/
+build/
+*.xcodeproj
+DerivedData/
+.DS_Store
+artifacts/**/*.png
+__pycache__/
+
+# Local distribution credentials
+.env
+.env.*
+*.p8
+*.p12
+*.keychain-db

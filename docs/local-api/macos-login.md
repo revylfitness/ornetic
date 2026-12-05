@@ -1,0 +1,20 @@
+# Real macOS login rehearsal
+
+**Status: not run.** The fixture supervisor tests exercise process death and session policy, but cannot establish what launchd and Keychain do at a real login. Do not perform this rehearsal in the operator’s current session.
+
+In a disposable Mac login, install the signed build being evaluated in that user's Applications folder. Leave Easy, T3 and both CLI profiles out of this test. Set up Local API without any model keys or provider accounts. Choose an unused port such as 18417 **before** starting it. Turn off the separate preference that opens the Ornetic app itself at login.
+
+After each action below, quit the Ornetic app and run `python3 scripts/gateway/login_rehearsal.py PHASE --port 18417` from its source checkout in the disposable account. Substitute the phase from the first column. The script records observations; it never changes login items, stops services, locks Keychain, signs out or sends a model or management request. For the sign-in phases it checks the physical socket **before** asking the supervisor for status, so an XPC query cannot earn credit for starting the worker.
+
+| Phase | Action and expected observation |
+|---|---|
+| `running` | Turn on **Start Local API at login**, start the service, and quit Ornetic. The signed worker continues to own the spare port. |
+| `signed-in` | Sign out of the disposable account and back in. Without opening Ornetic, wait for the listener. Both the console login and worker generation must be new. |
+| `policy-off` | Turn off **Start Local API at login**, then quit Ornetic. The same worker generation must still be running. |
+| `signed-in-off` | Sign out and back in again. The worker must be stopped before the status check and the saved policy must still be off. |
+| `locked` | Lock **only the disposable user’s login keychain** in Keychain Access. The signed supervisor must report the locked vault, not an empty configuration, and the port must stay vacant. |
+| `unlocked` | Unlock the disposable keychain. The supervisor must read the same configuration on the same port, without starting the service. |
+
+The owner-only receipt file is `~/Library/Application Support/Ornetic Session Rehearsal/login-evidence.json` in that test user’s home. It records the binary hash, worker and console generations, policy and socket observations. It contains no credentials or account identities. The script refuses an occupied foreign port, a different build, a repeated login masquerading as a new one, or a home with existing CLI/Easy/T3 data. An incomplete sequence is not a pass.
+
+This is only the login gate. A successful run does not authorize a handoff or prove that the installed Easy instance can drain, restore, and keep the selected T3 environment working. Those conditions are tracked separately in the [compatibility ledger](compatibility.md).

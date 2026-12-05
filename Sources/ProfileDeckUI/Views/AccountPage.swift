@@ -1,0 +1,375 @@
+import SwiftUI
+import ProfileKit
+import DeckPresenter
+
+/// One account in the detail column: who it is, how to open it, and what it shares.
+struct AccountPage: View {
+    @Environment(AppModel.self) private var model
+    let slug: String
+
+    @State private var name = ""
+    @FocusState private var nameFocused: Bool
+
+    var identity: Identity? { model.identity(slug) }
+    var status: ProfileStatus? { model.input?.scan.status(slug) }
+    var row: AccountRow? { model.accounts.first { $0.id == slug } }
+
+    var body: some View {
+        if let i = identity, let input = model.input {
+            Form {
+                Section { header(i) }
+                if model.pluginNoticeSlug == slug { pluginNotice }
+                if i.isCodex, let member = input.codexPlugins.members.first(where: { $0.slugs.contains(slug) }) {
+                    Section("Plugins") {
+                        ForEach(member.rows) { row in LabeledContent(row.codexID) { Text(verbatim: row.detail) } }
+                        Button("Review Codex plugins") {
+                            model.showingCodexPlugins = true
+                            model.go(.item(.page(.plugins)))
+                        }
+                    }
+                }
+                if let s = Presenter.accountStatus(input, slug: slug) {
+                    Section { StatusRow(status: s) }
+                }
+                Section {
+                    LabeledContent("Name") {
+                        TextField("Name", text: $name, prompt: Text(i.displayName))
+                            .labelsHidden()
+                            .multilineTextAlignment(.trailing)
+                            .frame(maxWidth: 240)
+                            .focused($nameFocused)
+                            .onSubmit(commitName)
+                            .disabled(i.slug == "claude-explicit")
+                            .help(i.slug == "claude-explicit" ? "This account's name comes from its folder." : "")
+                            .accessibilityIdentifier("account.name")
+                        Button("Save", action: commitName)
+                            .disabled(model.busy || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name == i.displayName || i.slug == "claude-explicit")
+                            .accessibilityIdentifier("account.saveName")
+                    }
+                    LabeledContent("Login") {
+                        HStack {
+                            Text(Copy.login(status)).foregroundStyle(.secondary).accessibilityIdentifier("account.login.text")
+                            Button(status?.kind == .notLoggedIn ? "Log In" : "Log In Again") { model.perform(.logIn(slug: slug)) }
+                                .accessibilityIdentifier("account.sheet.login")
+                        }
+                    }
+                    LabeledContent("Folder") {
+                        HStack {
+                            PathText(path: i.dir.tilde(model.env.home))
+                            Button("Show in Finder") { model.reveal(i.dir) }.accessibilityIdentifier("account.reveal")
+                        }
+                    }
+                }
+                if i.isClaude { sharing(input) } else { codexSharing(input) }
+                if i.isClaude { plugins(input.plugins) }
+                details
+                if !i.isDefault && !LinkInspector.isSource(folder: i.dir, source: input.shared.folder) {
+                    Section {
+                        HStack {
+                            Spacer()
+                            Button("Remove Account…") { model.sheet = .removeAccount(slug) }
+                                .accessibilityIdentifier("account.remove")
+                        }
+                    }
+                }
+            }
+            .onAppear { name = i.displayName }
+        } else {
+            Text("This account is gone.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // MARK: Header
+
+    func header(_ i: Identity) -> some View {
+        HStack(spacing: 14) {
+            Monogram(name: row?.name ?? Copy.name(i), size: 48, dim: row?.primary == .logIn)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row?.name ?? Copy.name(i)).font(.title2.weight(.semibold))
+                Text(status?.kind == .notLoggedIn ? "Not logged in" : (row?.detail ?? "")).foregroundStyle(.secondary)
+                if let n = row?.openSessions, n > 0 {
+                    Text("\(Copy.count(n, "session")) open").font(.callout).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("account.sessions")
+                }
+            }
+            Spacer()
+            if row?.primary == .logIn {
+                Button("Log In") { model.perform(.logIn(slug: slug)) }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("account.\(slug).login")
+            } else {
+                Menu("Open") {
+                    ForEach(model.openMenu(slug)) { item in
+                        Button(item.title) {
+                            if let p = item.path { model.open(slug, folder: URL(fileURLWithPath: p)) } else { model.chooseAndOpen(slug) }
+                        }
+                    }
+                } primaryAction: { model.perform(.openAccount(slug: slug)) }
+                .menuStyle(.button)
+                .buttonStyle(.borderedProminent)
+                .fixedSize()
+                .help("Opens \(Presenter.appName(identity?.tool ?? .claude)) in \(Presenter.lastFolder(model.input?.settings ?? AppSettings(), home: model.env.home)) (⌘O)")
+                .accessibilityIdentifier("account.\(slug).open")
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    // MARK: Sharing
+
+    /// One switch for each part of the shared setup, the same switches the pages have.
+    @ViewBuilder func sharing(_ input: DeckInput) -> some View {
+        Section {
+            ForEach(SetupPage.sidebar.filter { !$0.items.isEmpty }) { page in
+                let item = page.items[0]
+                SwitchLine(state: Presenter.folderSwitch(item, slug: slug, input), title: page.title, key: AppModel.switchKey(item: item, slug: slug),
+                           id: "account.share.\(page.rawValue)",
+                           flip: { on in Task { await model.flipShared(item, slug: slug, on: on) } }) {
+                    RowLabel(name: page.title, caption: Presenter.folderSwitch(item, slug: slug, input).caption) { Tile(page, size: 24) }
+                }
+            }
+        } header: {
+            Text("Shared Setup")
+        } footer: {
+            Footer("When off, this account keeps a separate copy you can change on its own. Servers are turned on and off from each server's page.")
+        }
+    }
+
+    /// A Codex account's Shared Setup: its servers keep in step with the shared list, or it keeps only its own.
+    @ViewBuilder func codexSharing(_ input: DeckInput) -> some View {
+        let state = Presenter.keepInStepSwitch(slug: slug, input)
+        Section {
+            SwitchLine(state: state, title: SetupPage.servers.title, key: AppModel.switchKey(item: "servers", slug: slug),
+                       id: "account.share.servers",
+                       flip: { on in Task { await model.keepServersInStep(slug, on: on) } }) {
+                RowLabel(name: SetupPage.servers.title, caption: state.caption) { Tile(SetupPage.servers, size: 24) }
+            }
+            // The shared instructions (Codex reads them as its AGENTS.md) and skills, where Codex has a switch.
+            ForEach([SetupPage.instructions, .skills]) { page in
+                let item = page.items[0]
+                if let row = Presenter.codexFolderAccounts(item, input).first(where: { $0.id == slug }) {
+                    SwitchLine(state: row.state, title: page.title, key: AppModel.switchKey(item: item, slug: slug),
+                               id: "account.share.\(page.rawValue)",
+                               flip: { on in Task { await model.flipShared(item, slug: slug, on: on) } }) {
+                        RowLabel(name: page.title, caption: row.state.caption, detail: row.state.detail) { Tile(page, size: 24) }
+                    }
+                }
+            }
+        } header: {
+            Text("Shared Setup")
+        } footer: {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Presenter.codexAccountNotes(slug: slug, input), id: \.self) { Footer($0) }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("account.codexNotes")
+        }
+    }
+
+    // MARK: Plugins
+
+    /// Shown once after Add Account when this account's settings list plugins.
+    var pluginNotice: some View {
+        Section {
+            HStack(alignment: .center, spacing: 10) {
+                Tile(.plugins, size: 24)
+                Text(PluginSyncSnapshot.addAccountNotice).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button("OK") { model.dismissPluginNotice() }.accessibilityIdentifier("account.pluginNotice.ok")
+                Button("Show Plugins") { model.openPluginsFromNotice() }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("account.pluginNotice.show")
+            }
+            .padding(.vertical, 4)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("account.pluginNotice")
+        }
+    }
+
+    /// What this folder has of each listed plugin.
+    @ViewBuilder func plugins(_ p: PluginSyncSnapshot) -> some View {
+        if let lines = p.accountLines(slug) {
+            Section {
+                ForEach(lines, id: \.plugin) { line in
+                    LabeledContent(line.plugin.name) {
+                        Text(line.text).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                    }
+                    .accessibilityIdentifier("account.plugins.\(line.plugin.description)")
+                }
+            } header: {
+                Text("Plugins")
+            } footer: {
+                Below {
+                    Spacer()
+                    Button("Show Plugins") { model.go(.item(.page(.plugins))) }
+                        .accessibilityIdentifier("account.plugins.show")
+                }
+            }
+        }
+    }
+
+    // MARK: Details
+
+    @ViewBuilder var details: some View {
+        let used = status?.config.connectorsEverConnected ?? []
+        let ps = model.input?.pluginServers[slug] ?? []
+        if !used.isEmpty || !ps.isEmpty {
+            Section {
+                DisclosureGroup("Details") {
+                    if !used.isEmpty {
+                        LabeledContent("Connectors it has used") {
+                            VStack(alignment: .trailing, spacing: 2) {
+                                ForEach(used, id: \.self) { c in
+                                    HStack(spacing: 4) {
+                                        if status?.config.needsAuth.contains(c) == true {
+                                            Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                                                .help(identity?.isCodex == true ? "Needs a login in Codex" : "Needs login in Claude (/mcp)")
+                                        }
+                                        Text(c)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !ps.isEmpty {
+                        LabeledContent("Servers from plugins") {
+                            VStack(alignment: .trailing, spacing: 2) {
+                                ForEach(ps, id: \.self) { p in
+                                    HStack(spacing: 6) { Text(p.server).font(.body.monospaced()); Text(p.plugin).foregroundStyle(.secondary) }
+                                }
+                            }
+                        }
+                    }
+                }
+                .accessibilityIdentifier("account.details")
+            }
+        }
+    }
+
+    func commitName() {
+        guard let i = identity, i.slug != "claude-explicit" else { return }
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if n.isEmpty { name = i.displayName; return }
+        if n != i.displayName { Task { await model.rename(slug, to: n, color: nil) } }
+    }
+}
+
+/// "Move work to the Trash?"
+struct RemoveAccountSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let slug: String
+    @State private var deleteLogin = false
+    @State private var error: String?
+    @State private var working = false
+
+    var body: some View {
+        let i = model.identity(slug)
+        let plan = i.flatMap { id in model.input.map { ProfileManager.removalPlan(id, scan: $0.scan) } }
+        let name = i.map(Copy.name) ?? slug
+        let sessions = plan?.runningSessions ?? 0
+        SheetFrame(title: plan?.folder != nil ? "Move \(name) to the Trash?" : "Stop showing \(name)?", error: error, width: 440, fits: true) {
+            if let f = plan?.folder {
+                Text("Its folder \(f.tilde(model.env.home)) goes to the Trash. You can put it back from there.")
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Its folder stays where it is. Ornetic just stops showing it.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let plan, plan.loginInFolder, plan.folder != nil {
+                Text(CodexLoginFile.goesToTrash)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("account.remove.loginInFolder")
+            }
+            if plan?.tool == .codex {
+                Text("Logins to servers are shared by every Codex folder, so they stay.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let plan, sessions > 0 {
+                Label(ProfileManager.quitFirst(plan), systemImage: "exclamationmark.triangle.fill")
+                    .symbolRenderingMode(.multicolor)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("account.remove.sessions")
+            }
+            if plan?.keychainItemExists == true {
+                Toggle("Also delete its saved login", isOn: $deleteLogin)
+                    .toggleStyle(.checkbox)
+                    .accessibilityIdentifier("account.remove.login")
+            }
+        } buttons: {
+            Spacer()
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("sheet.cancel")
+            Button(plan?.folder != nil ? "Move to Trash" : "Stop Showing", role: .destructive) {
+                working = true
+                Task {
+                    defer { working = false }
+                    if let e = await model.removeAccount(slug, deleteLogin: deleteLogin) { error = e } else { dismiss() }
+                }
+            }
+            .disabled(i == nil || sessions > 0 || working)
+            .accessibilityIdentifier("account.remove.confirm")
+        }
+    }
+}
+
+/// A new account: just a name.
+struct NewAccountSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var error: String?
+    @State private var working = false
+    @State private var useShared = true
+    @State private var tool: Identity.Tool = .claude
+
+    var body: some View {
+        SheetFrame(title: "New Account", error: error, width: 420, fits: true) {
+            // Only where Codex is on this Mac; otherwise the sheet is as it always was.
+            if model.input.map(Presenter.codexAvailable) == true {
+                Picker("App", selection: $tool) {
+                    Text("Claude Code").tag(Identity.Tool.claude)
+                    Text("Codex").tag(Identity.Tool.codex)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityIdentifier("newAccount.tool")
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                TextField("Name", text: $name).textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("newAccount.name")
+                    .onSubmit(create)
+                Text(model.newFolder(for: name, tool: tool)).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("newAccount.folder")
+            }
+            Toggle("Use Shared Setup", isOn: $useShared).toggleStyle(.checkbox)
+                .accessibilityIdentifier("newAccount.shared")
+            Text(Presenter.newAccountText(tool: tool, useShared: useShared))
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("newAccount.text")
+            Button("Use an existing folder…") {
+                Task {
+                    do { if try await model.addExistingFolder() { dismiss() } } catch { self.error = Copy.scrub(error.localizedDescription) }
+                }
+            }
+            .buttonStyle(.link)
+            .accessibilityIdentifier("newAccount.existing")
+        } buttons: {
+            Spacer()
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("sheet.cancel")
+            Button("Create", action: create)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!AppModel.isNamed(name) || working)
+                .accessibilityIdentifier("newAccount.create")
+        }
+    }
+
+    func create() {
+        guard AppModel.isNamed(name), !working else { return }
+        working = true
+        Task {
+            defer { working = false }
+            do { try await model.createAccount(name: name, useShared: useShared, tool: tool); dismiss() } catch { self.error = Copy.scrub(error.localizedDescription) }
+        }
+    }
+}

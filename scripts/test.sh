@@ -1,0 +1,121 @@
+#!/bin/zsh
+# Everything that must pass before a commit. Exits non-zero if any check fails.
+#   scripts/test.sh                 unit tests, build stamp, off-screen UI test, pdctl smoke tests, old-code, leftover and Codex safety checks
+#   scripts/test.sh --integration   also runs the real claude CLI against throwaway folders
+#   scripts/test.sh --plugin-integration
+#                                   also runs plugin sync against the real claude, with HOME, every account folder,
+#                                   the app data folder and every working folder inside one throwaway root
+#   scripts/test.sh --codex-plugin-integration
+#                                   also qualifies the signed helper and native Codex operations in disposable homes
+# Nothing here touches your real accounts, mouse or focus.
+set -uo pipefail
+cd "${0:A:h}/.."
+for flag in "$@"; do
+  case "$flag" in
+    --integration) export PD_INTEGRATION=1 ;;
+    --plugin-integration) export PD_PLUGIN_INTEGRATION=1 ;;
+    --codex-plugin-integration) export PD_CODEX_PLUGIN_INTEGRATION=1 ;;
+    *) print -u2 -- "Unknown check: $flag"; exit 2 ;;
+  esac
+done
+mkdir -p .build
+failed=()
+step() { print -P "%B== $1%b" }
+strip() { sed 's/\x1b\[[0-9;]*m//g' }
+source scripts/sdk-check.zsh
+
+swift_checks() {
+  local label=$1 logfile=$2
+  shift 2
+  step "$label"
+  swift test "$@" 2>&1 | strip > "$logfile"
+  local result_code=$?
+  grep -E "error:|recorded an issue|Test run with|failed after" "$logfile"
+  (( result_code == 0 )) || failed+=("$label (exit $result_code)")
+}
+if [[ "${PD_CODEX_PLUGIN_INTEGRATION:-0}" == "1" ]]; then
+  # Native rehearsals start several Git/Codex processes. Keep them out of the same Swift test
+  # process as the legacy lock and process-group timing checks; each test still runs once.
+  swift_checks "swift test" .build/test.log --skip CodexPlugin
+  swift_checks "Codex plugin Swift integration" .build/codex-plugin-tests.log --filter CodexPlugin
+else
+  swift_checks "swift test" .build/test.log
+fi
+
+step "build"
+if ! swift build -q > .build/verify-build.log 2>&1; then tail -18 .build/verify-build.log; failed+=("build"); fi
+bin=.build/debug/ProfileDeck
+
+step "build stamp"
+sdk_ok $bin || failed+=("build stamp")
+
+step "uitest (off-screen)"
+$bin uitest
+rc=$?
+(( rc == 0 )) || failed+=("uitest (exit $rc)")
+
+step "pdctl status --demo"
+out=$($bin pdctl status --demo 2>&1); rc=$?
+print -r -- "$out"
+if (( rc != 0 )) || [[ -z "$out" ]]; then failed+=("pdctl status (exit $rc)"); fi
+
+step "pdctl plugins --demo"
+out=$($bin pdctl plugins --demo 2>&1); rc=$?
+print -r -- "$out"
+if (( rc != 0 )) || [[ -z "$out" ]]; then failed+=("pdctl plugins (exit $rc)"); fi
+
+step "pdctl plugins --codex --demo"
+out=$($bin pdctl plugins --codex --demo 2>&1); rc=$?
+print -r -- "$out"
+if (( rc != 0 )) || [[ "$out" != *"pstack@cursor-plugins"* || "$out" != *"status unknown"* ]]; then failed+=("Codex plugin demo"); fi
+
+step "old sidebar code is gone"
+old=$(grep -rlwE "DriftView|CatalogView|SetsView|LinksView|PluginsView|SecretsView|FindingsView|PlanPreviewSheet|AccountSheet|ToastState|undoLast" Sources/ProfileDeck Sources/ProfileDeckUI 2>/dev/null)
+if [[ -n "$old" ]]; then print -r -- "$old"; failed+=("old code still present"); fi
+
+step "no trial leftovers"
+# Switches and helpers from the layout trial that must never ship.
+left=$(grep -rnE 'PD_DUMP|PD_DIV|PD_SOFT|DBG|quiet\(' Sources 2>/dev/null)
+if [[ -n "$left" ]]; then print -r -- "$left"; failed+=("trial leftovers"); fi
+
+step "Codex safety"
+# Codex's login file is named in one place, Claude's only in the list of files never linked; Ornetic never
+# logs anyone out, never lists Codex's servers, passes "login" only to open Log In in Terminal, and the Codex
+# code never runs anything that prints (its one check runs with output thrown away).
+codex_bad=()
+hit=$(grep -rln 'auth\.json' Sources | grep -vx 'Sources/ProfileKit/Codex/LoginFile.swift')
+[[ -n "$hit" ]] && codex_bad+=("auth.json outside LoginFile.swift: $hit")
+hit=$(grep -rln '\.credentials\.json' Sources | grep -vx 'Sources/ProfileKit/Links/Links.swift')
+[[ -n "$hit" ]] && codex_bad+=(".credentials.json outside Links.swift: $hit")
+hit=$(grep -rniE 'logout|log ?out\b' Sources)
+[[ -n "$hit" ]] && codex_bad+=("log out: $hit")
+hit=$(grep -rnE '"mcp",[[:space:]]*"list"' Sources)
+[[ -n "$hit" ]] && codex_bad+=("mcp list: $hit")
+hit=$(grep -rnE '"login"([^:]|$)' Sources | grep -v '^Sources/ProfileDeckUI/Model/SystemActions.swift:')
+[[ -n "$hit" ]] && codex_bad+=("login argument outside SystemActions.swift: $hit")
+hit=$(grep -rnE 'Subprocess\.run\(|\.stdout|\.stderr|Process\(\)' Sources/ProfileKit/Codex)
+[[ -n "$hit" ]] && codex_bad+=("output read in Codex code: $hit")
+if (( ${#codex_bad} )); then print -rl -- "${codex_bad[@]}"; failed+=("Codex safety"); fi
+
+step "menu bar in one place"
+# The status item is made in one file, which the app delegate reaches only when MenuBarGate allows it.
+hit=$(grep -rl 'NSStatusBar' Sources)
+[[ "$hit" == "Sources/ProfileDeckUI/MenuBar/MenuBarController.swift" ]] || { print -r -- "NSStatusBar in: ${hit:-nowhere}"; failed+=("NSStatusBar outside MenuBarController.swift"); }
+# Notifications are touched in one file, which the app reaches only when NoticeGate allows it.
+hit=$(grep -rlE 'UNUserNotificationCenter|import UserNotifications' Sources)
+[[ "$hit" == "Sources/ProfileDeckUI/MenuBar/SystemNotifier.swift" ]] || { print -r -- "notifications in: ${hit:-nowhere}"; failed+=("notifications outside SystemNotifier.swift"); }
+# Login items are touched in one file, which the app reaches only when LoginGate allows it.
+hit=$(grep -rlE 'SMAppService|import ServiceManagement' Sources)
+[[ "$hit" == "Sources/ProfileDeckUI/App/LoginItem.swift" ]] || { print -r -- "login items in: ${hit:-nowhere}"; failed+=("login items outside LoginItem.swift"); }
+
+if [[ "${PD_CODEX_PLUGIN_INTEGRATION:-0}" == "1" ]]; then
+  step "Codex plugin contract (offline, disposable accounts)"
+  /usr/bin/python3 scripts/codex-plugin-supervisor-contract.py .build/debug/OrneticPluginSupervisor || failed+=("Codex plugin supervisor")
+  /usr/bin/python3 scripts/codex-plugin-contract.py || failed+=("Codex plugin contract")
+fi
+
+if (( ${#failed} )); then
+  print -P "%F{red}FAILED:%f ${(j:, :)failed}"
+  exit 1
+fi
+print -P "%F{green}All checks passed.%f"

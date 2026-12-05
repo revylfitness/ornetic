@@ -1,0 +1,139 @@
+import Foundation
+import ProfileKit
+
+public enum GatewayOperation: String, Sendable, Equatable {
+    case messages = "/v1/messages", countTokens = "/v1/messages/count_tokens", responses = "/v1/responses", compact = "/v1/responses/compact", completions = "/v1/chat/completions"
+    public func accepts(_ provider: GatewayProvider) -> Bool {
+        switch self { case .messages, .countTokens: provider == .claude
+        case .responses, .compact: provider == .codex || provider == .openai
+        case .completions: provider == .openai || provider == .xai }
+    }
+}
+public struct HubProxyCall: Codable, Sendable {
+    public let auth_index, method, url: String
+    public let header: [String:String]?
+    public var data: String?
+}
+public struct HubAccountList: Codable, Sendable {
+    public struct Entry: Codable, Sendable {
+        public let id, auth_index, provider: String
+        public let disabled: Bool
+        public let email, project_id: String?
+        public let id_token: [String:String]?
+        public init(_ a: GatewayAccount) {
+            id = a.id; auth_index = a.index; provider = a.provider.rawValue; disabled = !a.enabled
+            email = a.email; project_id = a.project
+            var info = [String:String](); info["chatgpt_account_id"] = a.workspace; info["chatgpt_plan_type"] = a.plan
+            id_token = info.isEmpty ? nil : info
+        }
+    }
+    public let files: [Entry]
+    public init(_ accounts: [GatewayAccount]) { files = accounts.map(Entry.init) }
+}
+public enum HubOperation: Equatable, Sendable {
+    case usage, credits, redeem, identity
+    public static func validate(_ call: HubProxyCall, for a: GatewayAccount) throws -> Self {
+        guard a.index == call.auth_index, a.enabled else { throw GatewayError.unavailable }
+        let usage = "https://chatgpt.com/backend-api/wham"
+        switch (a.provider, call.method, call.url) {
+        case (.codex, "GET", usage + "/usage"), (.claude, "GET", "https://api.anthropic.com/api/oauth/usage"), (.xai, "GET", "https://cli-chat-proxy.grok.com/v1/billing?format=credits"):
+            guard call.data == nil else { throw GatewayError.invalid }; return .usage
+        case (.codex, "GET", usage + "/rate-limit-reset-credits"): guard call.data == nil else { throw GatewayError.invalid }; return .credits
+        case (.codex, "POST", usage + "/rate-limit-reset-credits/consume"):
+            guard let data = call.data, let obj = try? JSONValue.parse(Data(data.utf8)).objectValue,
+                  Set(obj.keys) == ["credit_id","redeem_request_id"], let id = obj["credit_id"]?.stringValue, !id.isEmpty, id.utf8.count <= 256,
+                  let raw = obj["redeem_request_id"]?.stringValue, UUID(uuidString:raw) != nil else { throw GatewayError.invalid }; return .redeem
+        case (.antigravity, "POST", "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"):
+            guard let p = a.project, !p.isEmpty, let data = call.data, try JSONValue.parse(Data(data.utf8)) == .object(["project": .string(p)]) else { throw GatewayError.invalid }; return .usage
+        case (.antigravity, "GET", "https://www.googleapis.com/oauth2/v2/userinfo"): guard call.data == nil else { throw GatewayError.invalid }; return .identity
+        default: throw GatewayError.unsupported
+        }
+    }
+    public static func headers(account: GatewayAccount, token: String, requested: [String:String]) -> [String:String] {
+        // The only destinations allowed are the fixed provider operations above. Do not accept
+        // caller-supplied credentials, Host, proxy headers, or a different account's workspace.
+        let allowed = Set(["anthropic-beta","openai-beta","originator","user-agent","x-xai-token-auth","x-grok-client-version"])
+        var h = Dictionary(requested.compactMap { k,v -> (String,String)? in
+            let key = k.lowercased()
+            guard allowed.contains(key), v.utf8.count <= 512, !v.contains("\n"), !v.contains("\r") else { return nil }; return (key,v)
+        }, uniquingKeysWith: { a,_ in a })
+        h["authorization"] = "Bearer " + token; h["content-type"] = "application/json"
+        if account.provider == .codex, let workspace = account.workspace { h["chatgpt-account-id"] = workspace }
+        return h
+    }
+}
+public actor GatewayPool {
+    private var counters: [String:Int] = [:]
+    public init() {}
+    public func candidates(_ img: GatewayImage, operation: GatewayOperation, model: String, client: GatewayClient, now: Date = Date()) -> [GatewayAccount] {
+        let all = img.accounts.filter { a in
+            guard a.enabled, operation.accepts(a.provider), let grant = img.grants[a.id], (!grant.pending || img.rotations?[a.id]?.received != nil),
+                  (client.pinnedAccount == nil || client.pinnedAccount == a.id),
+                  (a.disableCooling ?? img.disableCooling ?? false) || (img.cooldowns[a.id] ?? .distantPast) <= now else { return false }
+            return a.models?.contains(model) ?? true
+        }
+        var answer: [GatewayAccount] = []
+        for tier in Set(all.map(\.tier)).sorted(by: >) {
+            let group = all.filter { $0.tier == tier }.sorted { $0.id < $1.id }
+            guard img.policy != .firstAvailable, group.count > 1 else { answer += group; continue }
+            let ring = group.flatMap { a in Array(repeating:a, count: img.policy == .weighted ? a.weight : 1) }
+            let key = group.map(\.id).joined(separator:"\0") + operation.rawValue + model
+            let index = (counters[key] ?? 0) % ring.count; counters[key] = (index + 1) % ring.count
+            var seen = Set<String>()
+            answer += (0..<ring.count).map { ring[(index + $0) % ring.count] }.filter { seen.insert($0.id).inserted }
+        }
+        if let limit = img.retryAccountLimit, limit > 0 { return Array(answer.prefix(limit)) }
+        return answer
+    }
+}
+
+// Parse only event boundaries and types. Never persist text or tool arguments.
+public struct EventStreamEvidence: Sendable {
+    private var line = [UInt8](), event = "", data = ""
+    public private(set) var terminal = false, failed = false, invalid = false, usedTool = false
+    public private(set) var meter=GatewayMeter()
+    public private(set) var reportedModel:String?
+    public private(set) var modelChanged=false
+    private let operation:GatewayOperation?
+    public init(operation:GatewayOperation? = nil) {self.operation=operation}
+    /// A provider can put a tool call only in the final response, with no preceding tool delta.
+    public static func includesTool(_ value:JSONValue?) -> Bool {
+        guard let value else {return false}
+        func tool(_ name:String?) -> Bool {
+            guard let name else {return false}
+            return name.contains("tool") || name.contains("call") || name.hasPrefix("mcp_")
+        }
+        if value["stop_reason"]?.stringValue=="tool_use" || tool(value["type"]?.stringValue) {return true}
+        return (value["content"]?.arrayValue ?? []).contains{tool($0["type"]?.stringValue)} ||
+            (value["output"]?.arrayValue ?? []).contains{ tool($0["type"]?.stringValue) || ($0["content"]?.arrayValue ?? []).contains{tool($0["type"]?.stringValue)} }
+    }
+    public mutating func feed(_ bytes: some Collection<UInt8>) {
+        for b in bytes {
+            if b != 10 { if line.count >= 2 << 20 { invalid = true; return }; line.append(b); continue }
+            if line.last == 13 { line.removeLast() }
+            let s = String(decoding:line,as:UTF8.self); line.removeAll(keepingCapacity:true)
+            if s.isEmpty {
+                let obj=try? JSONValue.parse(Data(data.utf8)), payloadType=obj?["type"]?.stringValue
+                meter.merge(obj?["usage"]);meter.merge(obj?["message"]?["usage"]);meter.merge(obj?["response"]?["usage"])
+                if let name=obj?["message"]?["model"]?.stringValue ?? obj?["response"]?["model"]?.stringValue {
+                    if let reportedModel,reportedModel != name {modelChanged=true}
+                    reportedModel=name
+                }
+                let type=payloadType ?? event
+                if !event.isEmpty,let payloadType,event != payloadType {invalid=true;return}
+                if (operation == nil || operation == .messages) && type=="message_stop" && payloadType==type {terminal=true}
+                if (operation == nil || operation == .responses) && type=="response.completed" && obj?["response"]?["status"]?.stringValue=="completed" {terminal=true}
+                if (operation == nil || operation == .completions) && data=="[DONE]" {terminal=true}
+                if Self.includesTool(obj) || Self.includesTool(obj?["response"]) || Self.includesTool(obj?["message"]) ||
+                    Self.includesTool(obj?["item"]) || Self.includesTool(obj?["content_block"]) || Self.includesTool(obj?["delta"]) ||
+                    obj?["delta"]?["type"]?.stringValue=="input_json_delta" {usedTool=true}
+                if ["error","response.failed","response.incomplete"].contains(type) {failed=true}
+                data = ""; event = ""
+            } else if s.hasPrefix("event:") { event = String(s.dropFirst(6)).trimmingCharacters(in:.whitespaces) }
+            else if s.hasPrefix("data:") {
+                if data.utf8.count + s.utf8.count > 2 << 20 { invalid = true; return }
+                if !data.isEmpty { data += "\n" }; data += String(s.dropFirst(5)).trimmingCharacters(in:.whitespaces)
+            }
+        }
+    }
+}
