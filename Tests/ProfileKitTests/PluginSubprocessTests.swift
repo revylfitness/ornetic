@@ -109,8 +109,11 @@ import Testing
         #expect(waited.value == 1)
         #expect(Date().timeIntervalSince(start) >= 0.35)
 
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { first.release() }
-        let second = AppLock.acquire(h.env, deadline: 5, waiting: { waited.value += 1 })
+        let second = AppLock.acquire(h.env, deadline: 5, waiting: {
+            waited.value += 1
+            // Release from another thread only after the second open actually encounters the lock.
+            Thread.detachNewThread { first.release() }
+        })
         #expect(second.lock != nil)
         #expect(waited.value == 2)
         second.lock?.release()
@@ -243,7 +246,9 @@ import Testing
         let spawned = DispatchSemaphore(value: 0)
         let done = DispatchSemaphore(value: 0)
         let box = Box<(pid_t, UInt64)>((0, 0))
-        DispatchQueue.global().async {
+        // This test thread blocks waiting for onSpawn. Give the child driver its own thread
+        // so a saturated shared queue cannot prevent the very event we are waiting for.
+        Thread.detachNewThread {
             _ = try? Subprocess.run("/bin/sh", ["-c", "sleep \(seconds) >/dev/null 2>&1 & exit 0"], environment: Self.shellEnv,
                                     onSpawn: { pid in box.value = (pid, Subprocess.startTime(pid) ?? 0); spawned.signal() },
                                     groupGrace: TimeInterval(seconds + 5))
