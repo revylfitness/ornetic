@@ -33,8 +33,8 @@ public enum GatewayServer {
                     group.addTask {
                         let task = Task {
                             switch try await c.result.get() {
-                            case .http(let http):
-                                try await http.executeThenClose { input,writer in try await serve(input,raw:writer,app:app) }
+                            case .http(let http, let firstUpgradeHeader):
+                                try await http.executeThenClose { input,writer in try await serve(input,raw:writer,app:app,firstUpgradeHeader:firstUpgradeHeader) }
                             case .socket(let ws, let head, let compressed):
                                 try await ResponsesSocket.serve(ws,head:head,compressed:compressed,app:app)
                             }
@@ -48,14 +48,19 @@ public enum GatewayServer {
         }
     }
     private static func serve(_ input: NIOAsyncChannelInboundStream<HTTPServerRequestPart>, raw: RawWriter,
-                              app: GatewayApplication) async throws {
+                              app: GatewayApplication, firstUpgradeHeader: String?) async throws {
         var head: HTTPRequestHead?, body: BodyBuffer?
+        var initialUpgrade = firstUpgradeHeader
         var writer = Writer(raw)
         for try await part in input {
             var endReceived = false
             do {
                 switch part {
-                case .head(let h):
+                case .head(var h):
+                    if let value = initialUpgrade {
+                        h.headers.replaceOrAdd(name:"upgrade",value:value)
+                        initialUpgrade = nil
+                    }
                     let image = try app.vault.read(), settings = image.http
                     head = h
                     // In v8 the declared length runs before the compression middleware.

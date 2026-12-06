@@ -9,7 +9,7 @@ import ProfileKit
 typealias GatewayHTTPChannel = NIOAsyncChannel<HTTPServerRequestPart,HTTPServerResponsePart>
 typealias SocketChannel = NIOAsyncChannel<WebSocketFrame,WebSocketFrame>
 enum GatewayPeer: Sendable {
-    case http(GatewayHTTPChannel)
+    case http(GatewayHTTPChannel, firstUpgradeHeader: String?)
     case socket(SocketChannel, HTTPRequestHead, Bool)
 }
 struct PendingPeer: Sendable {
@@ -24,20 +24,33 @@ private func denyUpgrade(_ ch:Channel,_ status:HTTPResponseStatus) -> EventLoopF
 }
 private final class UpgradeShape:ChannelInboundHandler,RemovableChannelHandler {
     typealias InboundIn = HTTPServerRequestPart
+    typealias InboundOut = HTTPServerRequestPart
+    private let firstUpgradeHeader: NIOLoopBoundBox<String?>
     private var denied=false
+    init(firstUpgradeHeader: NIOLoopBoundBox<String?>) { self.firstUpgradeHeader = firstUpgradeHeader }
     func channelRead(context:ChannelHandlerContext,data:NIOAny) {
         guard !denied else {return}
-        if case .head(let h)=unwrapInboundIn(data), h.headers.contains(name:"upgrade") {
-            guard h.headers[canonicalForm:"upgrade"].map({$0.lowercased()})==["websocket"],
-                  h.headers[canonicalForm:"connection"].contains(where:{$0.lowercased()=="upgrade"}),
-                  h.method == .GET, h.headers["sec-websocket-version"]==["13"],
+        guard case .head(var h)=unwrapInboundIn(data) else { context.fireChannelRead(data); return }
+        if h.headers.contains(name:"upgrade") {
+            let websocket = h.headers[canonicalForm:"upgrade"].map({$0.lowercased()}) == ["websocket"]
+            let switching = h.headers[canonicalForm:"connection"].contains(where:{$0.lowercased()=="upgrade"})
+            if h.method == .POST, websocket, !switching,
+               !h.headers.contains(where: { $0.name.lowercased().hasPrefix("sec-websocket-") }) {
+                // This POST does not request a protocol switch. NIO's typed upgrader
+                // routes by Upgrade alone. Keep the original for the HTTP middleware,
+                // which matches v8 by leaving this response uncompressed.
+                firstUpgradeHeader.value = h.headers.first(name:"upgrade")
+                h.headers.remove(name:"upgrade")
+            } else {
+                guard websocket, switching, h.method == .GET, h.headers["sec-websocket-version"]==["13"],
                   h.headers["sec-websocket-key"].count==1, Data(base64Encoded:h.headers["sec-websocket-key"][0])?.count==16,
                   !h.headers.contains(name:"transfer-encoding"), (h.headers.first(name:"content-length") ?? "0")=="0" else {
-                denied=true; _=denyUpgrade(context.channel,.badRequest);return
+                    denied=true; _=denyUpgrade(context.channel,.badRequest);return
+                }
             }
         }
-        context.fireChannelRead(data)
-        if case .head = unwrapInboundIn(data) { context.pipeline.syncOperations.removeHandler(self,promise:nil) }
+        context.fireChannelRead(wrapInboundOut(.head(h)))
+        context.pipeline.syncOperations.removeHandler(self,promise:nil)
     }
 }
 /// Answer pings and close the channel even while an upstream turn has not
@@ -87,6 +100,7 @@ enum ResponsesSocket {
     static func configure(_ ch:Channel, app:GatewayApplication) throws -> PendingPeer {
         let ops = ch.pipeline.syncOperations
         let negotiated = NIOLoopBoundBox(false, eventLoop:ch.eventLoop)
+        let firstUpgradeHeader = NIOLoopBoundBox<String?>(nil, eventLoop:ch.eventLoop)
         let upgrader = NIOTypedWebSocketServerUpgrader<GatewayPeer>(maxFrameSize:capacity, shouldUpgrade:{ ch,head in
             ch.eventLoop.makeFutureWithTask { () -> HTTPHeaders? in
                 guard let ex = try? Exchange(head:head,data:Data()), let image = try? app.vault.read(),
@@ -114,11 +128,11 @@ enum ResponsesSocket {
             return .socket(ws,head,negotiated.value)
         }})
         let config = NIOUpgradableHTTPServerPipelineConfiguration<GatewayPeer>(upgradeConfiguration:.init(upgraders:[upgrader],notUpgradingCompletionHandler:{ ch in
-            ch.eventLoop.makeCompletedFuture { try .http(GatewayHTTPChannel(wrappingChannelSynchronously:ch)) }
+            ch.eventLoop.makeCompletedFuture { try .http(GatewayHTTPChannel(wrappingChannelSynchronously:ch), firstUpgradeHeader:firstUpgradeHeader.value) }
         }))
         let result = try ops.configureUpgradableHTTPServerPipeline(configuration:config)
         let upgrade = try ops.handler(type:NIOTypedHTTPServerUpgradeHandler<GatewayPeer>.self)
-        try ops.addHandler(UpgradeShape(),position:.before(upgrade))
+        try ops.addHandler(UpgradeShape(firstUpgradeHeader:firstUpgradeHeader),position:.before(upgrade))
         return PendingPeer(channel:ch,result:result)
     }
     private static func transform(_ data:Data, encode:Bool) throws -> Data {

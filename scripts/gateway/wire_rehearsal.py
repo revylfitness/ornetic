@@ -107,6 +107,17 @@ def exercise(port, stub, limit, enabled):
                 if r.status == 413:
                     assert "too large" in str(error)
             passed.append((name,r.status,enc,kind))
+            if upgrade:
+                # On the same HTTP connection the hint from the first POST must not
+                # suppress compression or change dispatch for the next request.
+                first_socket = c.sock
+                headers.pop("Upgrade")
+                c.request("POST", PATH, body, headers)
+                again = c.getresponse()
+                assert first_socket is not None and c.sock is first_socket and again.status == 200
+                assert again.getheader("Content-Encoding") == "gzip"
+                assert json.loads(gzip.decompress(again.read()))["content"][0]["text"].startswith(TEXT)
+                assert len(stub.seen) == before + 2
     if limit:
         for size in [limit-1,limit,limit+1]:
             hit("plain %d"%size,request_body(size),413 if size>limit else 200)
