@@ -29,6 +29,9 @@ def compare(step, rows, r):
         require(r["console"] != rows[-1]["console"], "A new macOS console login has not been observed.")
     elif rows:
         require(r["console"] == rows[-1]["console"], "This step must use the same console login.")
+    if step in ("locked", "unlocked"):
+        require(r.get("loginKeychainUnlocked") is (step == "unlocked"),
+                "The login keychain lock state was not independently confirmed.")
     if step == "locked":
         require(r["state"] == "locked" and not r["listening"], "The signed supervisor did not report a locked vault on the stopped service.")
         return
@@ -73,6 +76,29 @@ def listening(port, worker):
     return True
 
 
+def login_keychain_unlocked(home):
+    # Inspect only the lock bit on this disposable user's login keychain. No item queries or UI.
+    path = home/"Library/Keychains/login.keychain-db"
+    require(path.is_file() and not path.is_symlink(), "The disposable user's login keychain is unavailable.")
+    security = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
+    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    ref, flags = ctypes.c_void_p(), ctypes.c_uint32()
+    security.SecKeychainOpen.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
+    security.SecKeychainOpen.restype = ctypes.c_int32
+    security.SecKeychainGetStatus.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    security.SecKeychainGetStatus.restype = ctypes.c_int32
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    cf.CFRelease.restype = None
+    require(security.SecKeychainOpen(os.fsencode(path), ctypes.byref(ref)) == 0 and ref.value,
+            "macOS could not open a reference to the disposable login keychain.")
+    try:
+        require(security.SecKeychainGetStatus(ref, ctypes.byref(flags)) == 0,
+                "macOS did not report a login keychain lock state.")
+        return bool(flags.value & 1)  # kSecUnlockStateStatus
+    finally:
+        cf.CFRelease(ref)
+
+
 def signed_candidate(app):
     team=verify_new(app); manifest=(app/"Contents/Resources/GatewayBuild.json").read_bytes()
     hashes=json.loads(manifest)["helpers"]
@@ -101,9 +127,16 @@ def capture(step, port, app, candidate=None):
     binary=app/"Contents/MacOS/ProfileDeck"; worker=(app/"Contents/Library/Helpers/OrneticGateway").resolve()
     obs={"step":step,"at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"uid":uid,"port":port,
          **signed,"console":console_epoch(uid),"listening":listening(port,worker)}
+    if step in ("locked", "unlocked"):
+        obs["loginKeychainUnlocked"] = login_keychain_unlocked(home)
+        require(obs["loginKeychainUnlocked"] == (step == "unlocked"),
+                "Set the disposable login keychain to the requested state before recording this phase.")
     # Inspect the socket BEFORE the XPC request: a status query that woke launchd cannot prove automatic startup.
     response=subprocess.run([binary,"pdctl","gateway","status","--json"],capture_output=True,text=True,timeout=12)
     s=json.loads(response.stdout)
+    if "loginKeychainUnlocked" in obs:
+        require(login_keychain_unlocked(home) == obs["loginKeychainUnlocked"],
+                "The login keychain changed state during the observation.")
     if step=="locked":
         require(response.returncode!=0 and s=={"state":"locked"}, "Unlocking was not the reason for the refusal.")
     else:

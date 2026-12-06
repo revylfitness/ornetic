@@ -35,7 +35,8 @@ cmds=[("signatures",["/usr/bin/codesign","--verify","--deep","--strict",app]),
       ("single-generation-clients",[sys.executable,scripts/"pilot_rehearsal.py",helper,a.t3]),
       ("incumbent-grant-reader",[sys.executable,scripts/"receipt_rehearsal.py",a.core_source]),
       ("controller-kill-recovery",[sys.executable,scripts/"fault_rehearsal.py",helper]),
-      ("installation",[sys.executable,scripts/"installation_rehearsal.py",app])]
+      ("installation",[sys.executable,scripts/"installation_rehearsal.py",app]),
+      ("login-receipt-verifier",[sys.executable,scripts/"login_receipt_contract.py"])]
 results={"date":datetime.datetime.now(datetime.timezone.utc).isoformat(),"macOS":platform.mac_ver()[0],"arch":platform.machine(),"build":manifest,
          "app_executable_sha256":digest(app/"Contents/MacOS/ProfileDeck"),
          "verification_sha256":input_digest([*filter(pathlib.Path.is_file,scripts.glob("*")),*sorted((ROOT/"Tests/GatewayTests").glob("*.swift"))]),
