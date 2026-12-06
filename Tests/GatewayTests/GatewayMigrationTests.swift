@@ -3,6 +3,7 @@ import Foundation
 import GatewayCore
 import GatewayRuntime
 import GatewayControl
+import ProfileKit
 import SQLite3
 
 private func temporaryVault() throws ->GatewayVault {
@@ -83,6 +84,113 @@ final class GatewayMigrationTests:XCTestCase {
 }
 
 extension GatewayMigrationTests {
+    func testRetryImportAndManagementKeepUnqualifiedPoliciesBlocked() throws {
+        let vault = try temporaryVault(); defer { try? FileManager.default.removeItem(at:vault.root) }
+        let root = vault.root.appendingPathComponent("easy"), core = root.appendingPathComponent("cpa-core")
+        let auth = root.appendingPathComponent("oauth")
+        for dir in [core,auth] { try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true) }
+        let file = auth.appendingPathComponent("a.json"), source = EasySource(root), key = try vault.workerKey()
+        let bindings = [EasySource.Binding(file:"a.json",id:"public-id",index:"stable-index",models:["m"])]
+        func review(_ rounds:String, coolingDisabled:Bool = true) throws -> EasyPreview {
+            let yaml = """
+            config-version: 8
+            server: {host: 127.0.0.1, port: 8445}
+            management: {secret-key: fictional-management}
+            access: {api-keys: [fictional-model]}
+            oauth: {auth-dir: ../oauth}
+            routing: {strategy: round-robin, cooldown: {disable-cooling: \(coolingDisabled)}, retry: {request-retry: \(rounds), max-retry-credentials: 2, max-retry-interval: 30}}
+            """
+            try Data(yaml.utf8).write(to:core.appendingPathComponent("config.yaml"))
+            return try source.preview(key:key)
+        }
+        try Data(#"{"type":"claude","access_token":"fictional"}"#.utf8).write(to:file)
+        for invalid in ["4","-1","true","'3'"] {
+            XCTAssertEqual(try review(invalid).settingsToReview, ["routing.retry.request-retry"])
+        }
+        XCTAssertEqual(try review("3",coolingDisabled:false).settingsToReview, ["routing.retry.request-retry"])
+        var staged = try source.stage(in:vault,expected:review("3"),key:key,bindings:bindings,aliases:[:])
+        let doc = try V8Document(staged)
+        XCTAssertEqual(doc.value["routing"]?["retry"],["request-retry":3,"max-retry-credentials":2,"max-retry-interval":30])
+        let original = staged
+        for patch: JSONValue in [
+            ["routing":["cooldown":["disable-cooling":false]]],
+            ["routing":["retry":["request-retry":4]]],
+            ["routing":["retry":["max-retry-interval":-1]]],
+        ] {
+            var copy = original
+            XCTAssertThrowsError(try V8Document.apply(V8Document.merge(doc.value,patch),yaml:nil,to:&copy))
+        }
+        try V8Document.apply(V8Document.merge(doc.value,["routing":["retry":["request-retry":0]]]),yaml:nil,to:&staged)
+        XCTAssertEqual(staged.retryRounds,0); XCTAssertEqual(staged.retryMaxInterval,30)
+
+        try Data(#"{"type":"claude","access_token":"fictional","disable_cooling":false}"#.utf8).write(to:file)
+        let overridden = try review("3")
+        XCTAssertEqual(overridden.settingsToReview, ["routing.retry.request-retry"])
+        XCTAssertThrowsError(try source.stage(in:vault,expected:overridden,key:key,bindings:bindings,aliases:[:]))
+        XCTAssertTrue(try review("0").blockers.isEmpty)
+    }
+
+    func testImporterKeepsSocketCompressionSeparateFromAccountTransport() throws {
+        let v=try temporaryVault(); defer { try? FileManager.default.removeItem(at:v.root) }
+        let root=v.root.appendingPathComponent("easy"), core=root.appendingPathComponent("cpa-core"), auth=root.appendingPathComponent("oauth")
+        for dir in [core,auth] { try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true) }
+        let config=core.appendingPathComponent("config.yaml"), file=auth.appendingPathComponent("fixture.json")
+        try Data("""
+        config-version: 8
+        server: {host: 127.0.0.1, port: 18466}
+        management: {secret-key: fictional-management}
+        access: {api-keys: [fictional-client]}
+        oauth: {auth-dir: ../oauth}
+        upstream: {codex: {websocket-compression: false}}
+        """.utf8).write(to:config)
+        let source=EasySource(root), key=try v.workerKey()
+        func write(_ flag:JSONValue?) throws {
+            var row:[String:JSONValue]=["type":"codex","access_token":"fictional"]
+            row["websockets"]=flag; try JSONValue.object(row).canonicalData.write(to:file)
+        }
+        for flag:JSONValue? in [nil,false,true,"true"] {
+            try write(flag); let preview=try source.preview(key:key)
+            XCTAssertTrue(preview.blockers.isEmpty)
+            var s=try source.stage(in:v,expected:preview,key:key,bindings:[.init(file:"fixture.json",id:"fixture",index:"public",models:["gpt-6.1-sol"])],aliases:[:])
+            XCTAssertEqual(s.responsesSocketCompression,false)
+            XCTAssertEqual(s.accounts.first?.websockets,flag.map { $0 == true || $0 == "true" })
+            let doc=try V8Document(s)
+            try V8Document.apply(doc.value,yaml:nil,to:&s)
+            XCTAssertEqual(s.responsesSocketCompression,false)
+            let next=V8Document.merge(doc.value,["upstream":["codex":["websocket-compression":true]]])
+            try V8Document.apply(next,yaml:nil,to:&s)
+            XCTAssertEqual(s.responsesSocketCompression,true)
+        }
+        let withoutSwitch=try String(contentsOf:config,encoding:.utf8).components(separatedBy:"\n").filter { !$0.hasPrefix("upstream:") }.joined(separator:"\n")
+        try Data(withoutSwitch.utf8).write(to:config);try write(nil)
+        let defaultImage=try source.stage(in:v,expected:source.preview(key:key),key:key,bindings:[.init(file:"fixture.json",id:"fixture",index:"public",models:nil)],aliases:[:])
+        XCTAssertEqual(defaultImage.responsesSocketCompression,true)
+        XCTAssertNil(defaultImage.accounts.first?.websockets)
+        try write("sometimes")
+        XCTAssertFalse(try source.preview(key:key).blockers.isEmpty)
+    }
+
+    func testDeviceSignInIsBlockedEvenWithoutAnOrdinaryRefreshToken() throws {
+        let vault = try temporaryVault(); defer { try? FileManager.default.removeItem(at:vault.root) }
+        let root = vault.root.appendingPathComponent("easy"), core = root.appendingPathComponent("cpa-core"), auth = root.appendingPathComponent("oauth")
+        for dir in [core,auth] { try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true) }
+        let yaml = """
+        config-version: 8
+        server: {host: 127.0.0.1, port: 8445}
+        management: {secret-key: fictional-management}
+        access: {api-keys: [fictional-client]}
+        oauth: {auth-dir: ../oauth}
+        """
+        try Data(yaml.utf8).write(to:core.appendingPathComponent("config.yaml"))
+        let source = EasySource(root), key = try vault.workerKey(), file = auth.appendingPathComponent("fixture.json")
+        for marker in [#""use_siwc":true"#,#""siwc":{"access_token":"fictional-device"}"#,#""device_id":"fictional-device""#] {
+            try Data(("{\"type\":\"codex\",\"access_token\":\"fictional\"," + marker + "}").utf8).write(to:file)
+            XCTAssertTrue(try source.preview(key:key).blockers.contains { $0.contains("device-grant") })
+        }
+        try Data(#"{"type":"codex","access_token":"fictional","use_siwc":false}"#.utf8).write(to:file)
+        XCTAssertTrue(try source.preview(key:key).blockers.isEmpty)
+    }
+
     func testImportKeepsServerIdentityAndRoutingAndNamesOnlyKnownUnsupportedSettings() async throws {
         let v=try temporaryVault(); defer { try? FileManager.default.removeItem(at:v.root) }
         let root=v.root.appendingPathComponent("easy"), core=root.appendingPathComponent("cpa-core"), auth=root.appendingPathComponent("oauth")
@@ -111,9 +219,10 @@ extension GatewayMigrationTests {
         XCTAssertEqual(candidate.instance,instance.lowercased())
         for name in ["A","B","C"] { candidate.cooldowns[name]=Date().addingTimeInterval(600) }
         let pool=GatewayPool(), client=candidate.clients[0]
-        let first=await pool.candidates(candidate,operation:.messages,model:"m",client:client)
-        let second=await pool.candidates(candidate,operation:.messages,model:"m",client:client)
-        XCTAssertEqual(first.map(\.id),["B"]); XCTAssertEqual(second.map(\.id),["C"])
+        let first=await pool.next(candidate,operation:.messages,model:"m",client:client,excluding:[])
+        let capped=await pool.next(candidate,operation:.messages,model:"m",client:client,excluding:["B"])
+        let second=await pool.next(candidate,operation:.messages,model:"m",client:client,excluding:[])
+        XCTAssertEqual(first?.id,"B"); XCTAssertNil(capped); XCTAssertEqual(second?.id,"C")
         let v8=try V8Document(candidate)
         XCTAssertEqual(v8.value["routing"]?["cooldown"]?["disable-cooling"]?.boolValue,true)
         try Data((base+"\nupstream: {claude: {private-fixture-name: private-config-value}}\n").replacingOccurrences(of:"proxy-url: ''",with:"proxy-url: 'https://private.example.invalid'").utf8).write(to:settings)

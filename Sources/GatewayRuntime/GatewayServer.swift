@@ -13,15 +13,13 @@ public enum GatewayServer {
         let lock = try GatewayFileLock(vault.root.appendingPathComponent("worker.lock"),wait:false); defer { withExtendedLifetime(lock) {} }
         _ = try GatewayHandoff(vault).mode(generation:generation)
         let app = GatewayApplication(vault:vault,transport:transport,generation:generation)
-        typealias Child = NIOAsyncChannel<HTTPServerRequestPart,HTTPServerResponsePart>
-        let listener: NIOAsyncChannel<Child,Never> = try await ServerBootstrap(group:MultiThreadedEventLoopGroup.singleton)
+        let listener: NIOAsyncChannel<PendingPeer,Never> = try await ServerBootstrap(group:MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(.backlog,value:64)
             .serverChannelOption(.socketOption(.so_reuseaddr),value:1)
             .childChannelOption(.socketOption(.tcp_nodelay),value:1)
             .bind(host:"127.0.0.1",port:port) { channel in
                 channel.eventLoop.makeCompletedFuture {
-                    try channel.pipeline.syncOperations.configureHTTPServerPipeline()
-                    return try Child(wrappingChannelSynchronously:channel)
+                    try ResponsesSocket.configure(channel,app:app)
                 }
             }
         guard let bound = listener.channel.localAddress?.port else { throw GatewayError.unavailable }
@@ -34,33 +32,11 @@ public enum GatewayServer {
                     guard await limit.take() else { try? await c.channel.close(); continue }
                     group.addTask {
                         let task = Task {
-                            try await c.executeThenClose { input, writer in
-                                var head: HTTPRequestHead?, body = Data()
-                                for try await part in input {
-                                    switch part {
-                                    case .head(let h): head = h; body.removeAll(keepingCapacity:false)
-                                    case .body(let b):
-                                        guard body.count + b.readableBytes <= 16 << 20 else { try await app.write(.init(.payloadTooLarge,["error":"Request is too large."]),to:writer); return }
-                                        body.append(contentsOf:b.readableBytesView)
-                                    case .end:
-                                        guard let h = head else { return }
-                                        do { try await app.handle(try Exchange(head:h,data:body),to:writer) }
-                                        catch is StreamInterrupted { return }
-                                        catch is CancellationError { return }
-                                        catch {
-                                            let status: HTTPResponseStatus, message: String
-                                            if case WireFailure.status(let s,let m) = error { status = s; message = m }
-                                            else if let e = error as? GatewayError {
-                                                switch e { case .unauthorized: status = .unauthorized; case .unsupported: status = .forbidden; case .unavailable,.locked,.busy,.unconfigured,.corrupt: status = .serviceUnavailable; case .conflict: status = .conflict; default: status = .badRequest }
-                                                message = e.rawValue
-                                            } else if error is DecodingError || error is CocoaError { status = .badRequest; message = "The request could not be decoded." }
-                                            else { status = .badGateway; message = "The upstream did not return a usable response." }
-                                            try await app.write(.init(status,["error":["message":.string(message)]]),to:writer)
-                                        }
-                                        head = nil; body = Data()
-                                        if !h.isKeepAlive { return }
-                                    }
-                                }
+                            switch try await c.result.get() {
+                            case .http(let http):
+                                try await http.executeThenClose { input,writer in try await serve(input,raw:writer,app:app) }
+                            case .socket(let ws, let head, let compressed):
+                                try await ResponsesSocket.serve(ws,head:head,compressed:compressed,app:app)
                             }
                         }
                         c.channel.closeFuture.whenComplete { _ in task.cancel() }
@@ -71,6 +47,65 @@ public enum GatewayServer {
             }
         }
     }
+    private static func serve(_ input: NIOAsyncChannelInboundStream<HTTPServerRequestPart>, raw: RawWriter,
+                              app: GatewayApplication) async throws {
+        var head: HTTPRequestHead?, body: BodyBuffer?
+        var writer = Writer(raw)
+        for try await part in input {
+            var endReceived = false
+            do {
+                switch part {
+                case .head(let h):
+                    let image = try app.vault.read(), settings = image.http
+                    head = h
+                    // In v8 the declared length runs before the compression middleware.
+                    if settings.maxBodyBytes > 0, let n = h.headers.first(name:"content-length").flatMap(Int.init), n > settings.maxBodyBytes {
+                        writer = Writer(raw,head:h)
+                        throw BodyFailure.declaredSize
+                    }
+                    writer = Writer(raw,head:h,settings:settings)
+                    let hasBody = h.headers.contains(name:"transfer-encoding") || (h.headers.first(name:"content-length").flatMap(Int.init) ?? 0) > 0
+                    if hasBody { try app.authorizeBody(Exchange(head:h,data:Data()),image:image) }
+                    body = BodyBuffer(limit:settings.maxBodyBytes,admission:BodyAdmission())
+                case .body(let buffer):
+                    guard let body else { return }
+                    try buffer.withUnsafeReadableBytes { try body.append($0,overflow:.wireSize) }
+                case .end:
+                    endReceived = true
+                    guard let h = head, let collected = body else { return }
+                    defer { withExtendedLifetime(collected) {} }
+                    let ex = try Exchange(head:h,data:Data())
+                    let isModel = h.method == .POST && (GatewayOperation(rawValue:ex.path) != nil || ex.path == "/v1/videos")
+                    let data = try RequestBody.decode(collected,coding:isModel ? h.headers.first(name:"content-encoding") : nil)
+                    try await app.handle(Exchange(head:h,data:data),to:writer)
+                }
+            } catch is StreamInterrupted { return }
+              catch is CancellationError { return }
+              catch {
+                app.failCurrentTrial()
+                let reply: WireReply
+                if let failure = error as? BodyFailure { reply = failure.reply }
+                else if case GatewayError.unauthorized = error { reply = .init(.unauthorized,["error":"Invalid API key"]) }
+                else {
+                    let status: HTTPResponseStatus, message: String
+                    if case WireFailure.status(let s,let m) = error { status = s; message = m }
+                    else if let e = error as? GatewayError {
+                        switch e { case .unauthorized: status = .unauthorized; case .unsupported: status = .forbidden; case .unavailable,.locked,.busy,.unconfigured,.corrupt: status = .serviceUnavailable; case .conflict: status = .conflict; default: status = .badRequest }
+                        message = e.rawValue
+                    } else if error is DecodingError || error is CocoaError { status = .badRequest; message = "The request could not be decoded." }
+                    else { status = .badGateway; message = "The upstream did not return a usable response." }
+                    reply = .init(status,["error":["message":.string(message)]])
+                }
+                try await writer.send(reply,close:!endReceived)
+                if !endReceived { return }
+            }
+            if endReceived {
+                if head?.isKeepAlive != true { return }
+                head = nil; body = nil; writer = Writer(raw)
+            }
+        }
+    }
+
 }
 private actor Connections {
     var count = 0

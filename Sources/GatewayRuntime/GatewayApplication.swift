@@ -15,8 +15,8 @@ struct WireReply: Sendable {
     init(_ status: HTTPResponseStatus, type: String, data: Data) { self.status = status; self.type = type; self.body = data }
 }
 enum WireFailure: Error { case status(HTTPResponseStatus, String) }
-typealias Writer = NIOAsyncChannelOutboundWriter<HTTPServerResponsePart>
 struct Exchange: Sendable {
+    let id = UUID().uuidString.lowercased()
     let head: HTTPRequestHead, data: Data
     let url: URLComponents
     init(head: HTTPRequestHead, data: Data) throws {
@@ -38,14 +38,27 @@ struct Exchange: Sendable {
 struct GatewayApplication: Sendable {
     let vault: GatewayVault, transport: ProviderTransport, pool = GatewayPool()
     let generation: String
-    let counters = RuntimeCounters()
+    let counters = RuntimeCounters(), usageQueue = UsageFIFO(), videoJobs = VideoJobs()
     init(vault: GatewayVault, transport: ProviderTransport, generation: String) {
         self.vault = vault; self.transport = transport; self.generation = generation
     }
     func write(_ reply: WireReply, to w: Writer) async throws {
-        var h = reply.headers; h.add(name:"Content-Type",value:reply.type); h.add(name:"Content-Length",value:String(reply.body.count)); h.add(name:"Cache-Control",value:"no-store")
-        try await w.write(.head(.init(version:.http1_1,status:reply.status,headers:h)))
-        if !reply.body.isEmpty { try await w.write(.body(.byteBuffer(.init(bytes:reply.body)))) }; try await w.write(.end(nil))
+        try await w.send(reply)
+    }
+    // Authenticate uploads at the head. route() checks the current vault again at
+    // dispatch, so a key revoked while a slow client is uploading cannot be used.
+    func authorizeBody(_ ex: Exchange, image: GatewayImage) throws {
+        if ex.path.hasPrefix("/v0/management/") || ex.path.hasPrefix("/v8/management/") {
+            let key = try ex.key(model:false)
+            guard image.management.contains(where:{$0.accepts(key)}) else { throw GatewayError.unauthorized }
+        } else {
+            let key = try ex.key(model:true)
+            guard image.clients.contains(where:{$0.enabled && $0.verifier.accepts(key)}) else { throw GatewayError.unauthorized }
+        }
+    }
+    func failCurrentTrial() {
+        let handoff = GatewayHandoff(vault)
+        if let journal = try? handoff.mode(generation:generation) { handoff.failTrial(journal.id,generation:generation) }
     }
     func handle(_ ex: Exchange, to writer: Writer) async throws {
         let h=GatewayHandoff(vault)
@@ -57,6 +70,13 @@ struct GatewayApplication: Sendable {
     }
     private func route(_ ex:Exchange,to writer:Writer,trial:TrialAdmission?) async throws {
         let img = try vault.read()
+        if ex.method == "GET", ex.path == "/management.html" {
+            guard trial == nil, img.servesPanel else { try await writer.send(.init(.notFound,type:"text/plain",data:Data())); return }
+            var reply = WireReply(.ok,type:"text/html; charset=utf-8",data:try GatewayPanel.read(in:vault))
+            reply.headers.add(name:"Content-Security-Policy",value:"default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+            reply.headers.add(name:"X-Content-Type-Options",value:"nosniff")
+            try await writer.send(reply); return
+        }
         if ex.path.hasPrefix("/v0/management/") || ex.path.hasPrefix("/v8/management/") {
             let key = try ex.key(model:false)
             guard img.management.contains(where:{ $0.accepts(key) }) else { throw GatewayError.unauthorized }
@@ -70,7 +90,15 @@ struct GatewayApplication: Sendable {
             let ids = m.union(img.aliases.filter { m.contains($0.value.model) }.keys).sorted()
             try await write(WireReply(.ok,["object":"list","data":.array(ids.map { ["id":.string($0),"object":"model","owned_by":"ornetic"] })]),to:writer); return
         }
-        guard ex.method == "POST", let op = GatewayOperation(rawValue:ex.path) else { throw WireFailure.status(.notFound,"Unknown route.") }
+        if ex.method == "GET", ex.path.hasPrefix("/v1/videos/") {
+            guard trial == nil else { throw GatewayError.blocked }
+            try await readVideo(ex,img:img,client:client,writer:writer); return
+        }
+        guard ex.method == "POST", let op = GatewayOperation(rawValue:ex.path == "/v1/videos" ? "/v1/videos/generations" : ex.path) else { throw WireFailure.status(.notFound,"Unknown route.") }
+        if op.isMedia {
+            guard trial == nil else { throw GatewayError.blocked }
+            try await createMedia(ex,img:img,client:client,op:op,writer:writer); return
+        }
         try await model(ex,img:img,client:client,op:op,writer:writer,trial:trial)
     }
     func management(_ ex: Exchange, img: GatewayImage,trial:TrialAdmission?) async throws -> WireReply {
@@ -103,6 +131,11 @@ struct GatewayApplication: Sendable {
             result.headers.add(name:"ETag",value:try V8Document(saved).etag);return result
         case ("GET","/v8/management/server/server-id"):
             return WireReply(.ok,["server-id":.string(img.instance),"config-version":8,"status":"ok"])
+        case ("GET","/v0/management/usage-queue"), ("GET","/v8/management/observability/usage/queue"):
+            guard trial == nil else { throw GatewayError.blocked }
+            let text = ex.url.queryItems?.first(where:{$0.name == "count"})?.value?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
+            guard let count = text.isEmpty ? 1 : Int(text), count > 0 else { return WireReply(.badRequest,["error":"count must be a positive integer"]) }
+            return WireReply(.ok,.array(usageQueue.pop(count,retention:img.queueLifetime)))
         case ("GET","/v8/management/observability/requests/in-flight"):
             return WireReply(.ok,["in_flight":.int(Int64(await counters.active))])
         case ("POST","/v0/management/reset-quota"), ("POST","/v8/management/routing/cooldown/reset"):
@@ -128,7 +161,7 @@ struct GatewayApplication: Sendable {
         default: throw WireFailure.status(.notFound,"Unknown management operation.")
         }
     }
-    private func currentGrant(_ id:String,trial:TrialAdmission?) async throws -> GatewayGrant {
+    func currentGrant(_ id:String,trial:TrialAdmission?) async throws -> GatewayGrant {
         let s=try vault.read()
         guard let g=s.grants[id],s.accounts.contains(where:{$0.id==id && $0.enabled}) else {throw GatewayError.unavailable}
         if let trial {
@@ -145,6 +178,7 @@ struct GatewayApplication: Sendable {
         guard img.usage else { return }
         var row=GatewayReceipt(operation:op,account:account,model:model,status:status,outcome:outcome,generation:generation)
         row.meter=meter?.reported==true ? meter:nil;row.clientID=clientID;row.instance=img.instance
+        row.historyGroup=img.clients.first(where:{$0.id==clientID})?.historyGroup
         try? GatewayRecords(vault).append(row)
     }
     func model(_ ex: Exchange, img: GatewayImage, client: GatewayClient, op: GatewayOperation, writer: Writer,trial:TrialAdmission?) async throws {
@@ -152,12 +186,10 @@ struct GatewayApplication: Sendable {
         let alias = img.aliases[original], model = alias?.model ?? original
         object["model"] = .string(model)
         if let effort = alias?.effort, op == .responses { var reasoning = object["reasoning"]?.objectValue ?? [:]; reasoning["effort"] = .string(effort); object["reasoning"] = .object(reasoning) }
-        let candidates = await pool.candidates(img,operation:op,model:model,client:client)
-        guard !candidates.isEmpty else { throw GatewayError.unavailable }
         let slot=try trial?.model(op:op,client:client,name:model,object:object)
         await counters.begin()
         do {
-            let served=try await submit(ex,img:img,object:object,model:model,op:op,candidates:candidates,writer:writer,trial:trial,clientID:client.id)
+            let served=try await submit(ex,img:img,object:object,model:model,aliasName:original,op:op,client:client,writer:writer,trial:trial)
             if let trial,let slot {
                 guard let served else {throw GatewayError.unavailable}
                 try trial.handoff.observedModel(trial.journal.id,slot:slot,receipt:.init(accountIndex:served.index,operation:op.rawValue,model:model,
@@ -166,95 +198,137 @@ struct GatewayApplication: Sendable {
             await counters.end()
         } catch { await counters.end(); throw error }
     }
-    private func submit(_ ex: Exchange,img: GatewayImage,object: [String:JSONValue],model: String,op: GatewayOperation,candidates: [GatewayAccount],writer: Writer,trial:TrialAdmission?,clientID:String) async throws -> GatewayAccount? {
-        for (n,a) in candidates.enumerated() {
-            try Task.checkCancellation()
-            let g=try await currentGrant(a.id,trial:trial)
-            if let trial,trial.journal.trial.accounts[a.index] != a.provider {throw GatewayError.blocked}
-            var headers = ["content-type":"application/json", "accept":"application/json, text/event-stream"]
-            var body = object
-            let target: String
-            switch a.provider {
-            case .claude:
-                target = "https://api.anthropic.com" + op.rawValue + (ex.url.queryItems?.contains(URLQueryItem(name:"beta",value:"true")) == true ? "?beta=true" : "")
-                headers["anthropic-version"] = ex.head.headers.first(name:"anthropic-version") ?? "2023-06-01"
-                headers["anthropic-beta"] = ex.head.headers.first(name:"anthropic-beta")
-                if g.kind == .apiKey { headers["x-api-key"] = g.token } else { headers["authorization"] = "Bearer " + g.token }
-            case .codex where g.kind == .oauth:
-                target = "https://chatgpt.com/backend-api/codex" + String(op.rawValue.dropFirst(3))
-                headers["authorization"] = "Bearer " + g.token; headers["chatgpt-account-id"] = a.workspace
-                if op == .responses { body["store"] = false; body["stream"] = true; if body["instructions"] == nil { body["instructions"] = "" } }
-            case .codex, .openai: target = "https://api.openai.com" + op.rawValue; headers["authorization"] = "Bearer " + g.token
-            case .xai: target = "https://api.x.ai" + op.rawValue; headers["authorization"] = "Bearer " + g.token
-            default: throw GatewayError.unsupported
-            }
-            let r: HTTPClientResponse
-            do { r = try await transport.send(url:target,method:"POST",headers:headers,payload:JSONValue.object(body).canonicalData) }
-            catch { record(img,op:op.rawValue,account:a.id,model:model,status:502,outcome:"upstream unavailable"); throw error }
-            if r.status == .tooManyRequests {
-                let seconds = min(3600,max(1,Int(r.headers.first(name:"retry-after") ?? "") ?? 30))
-                if trial == nil, !(a.disableCooling ?? img.disableCooling ?? false) {
-                    _ = try? vault.change { s in
-                        guard let account = s.accounts.first(where: { $0.id == a.id }),
-                              !(account.disableCooling ?? s.disableCooling ?? false) else { return }
-                        s.cooldowns[a.id] = Date().addingTimeInterval(TimeInterval(seconds))
-                    }
+    private func submit(_ ex: Exchange, img: GatewayImage, object: [String:JSONValue], model: String, aliasName: String,
+                        op: GatewayOperation, client: GatewayClient, writer: Writer, trial: TrialAdmission?) async throws -> GatewayAccount? {
+        var last: (refusal: ModelRefusal, account: GatewayAccount)?
+        var routing = img
+        rounds: for _ in 0...(trial == nil ? img.retryRounds ?? 0 : 0) {
+            var tried = Set<String>()
+            while true {
+                try Task.checkCancellation()
+                if last != nil {
+                    // A replay is a new dispatch. Observe revoked keys, routing edits and a new handoff.
+                    routing = try vault.read()
+                    guard try GatewayHandoff(vault).mode(generation:generation) == nil,
+                          routing.clients.contains(client), routing.retryRounds == img.retryRounds,
+                          routing.retryAccountLimit == img.retryAccountLimit, routing.policy == img.policy,
+                          routing.disableCooling == img.disableCooling, routing.accounts == img.accounts,
+                          routing.aliases == img.aliases else { break rounds }
                 }
-                if trial == nil, n + 1 < candidates.count { continue }
-            }
-            guard (200..<300).contains(r.status.code) else {
-                if trial != nil {throw GatewayError.unavailable}
-                record(img,op:op.rawValue,account:a.id,model:model,status:Int(r.status.code),outcome:"refused")
-                try await write(WireReply(r.status, ["error":["type":"upstream_error","message":.string("The provider refused the request (HTTP \(r.status.code)).")]]),to:writer); return nil
-            }
-            let type = r.headers.first(name:"content-type") ?? "application/json"
-            if type.lowercased().hasPrefix("text/event-stream"), object["stream"]?.boolValue == true {
-                var h = HTTPHeaders(); h.add(name:"content-type",value:"text/event-stream"); h.add(name:"cache-control",value:"no-cache"); h.add(name:"transfer-encoding",value:"chunked")
-                try await writer.write(.head(.init(version:.http1_1,status:r.status,headers:h)))
-                var events = EventStreamEvidence(operation:op)
+                guard let account = await pool.next(routing,operation:op,model:model,client:client,excluding:tried) else { break }
+                tried.insert(account.id)
                 do {
-                    for try await chunk in r.body {
-                        try Task.checkCancellation();events.feed(chunk.readableBytesView)
-                        guard !events.invalid,trial == nil || (!events.usedTool && !events.modelChanged && (events.reportedModel ?? model)==model
-                            && (!events.terminal || events.reportedModel==model)) else {throw GatewayError.invalid}
-                        try await writer.write(.body(.byteBuffer(chunk)))
-                        if events.terminal || events.failed {break}
-                    }
-                    guard events.terminal, !events.failed else { throw GatewayError.unavailable }
-                    try await writer.write(.end(nil)); record(img,op:op.rawValue,account:a.id,model:model,status:200,outcome:"completed",meter:events.meter,clientID:clientID); return a
-                } catch {
-                    if events.terminal && !events.failed && !events.invalid && (trial == nil || (!events.usedTool && !events.modelChanged && events.reportedModel==model)) {
-                        record(img,op:op.rawValue,account:a.id,model:model,status:200,outcome:"terminal received",meter:events.meter,clientID:clientID);throw StreamInterrupted()
-                    }
-                    record(img,op:op.rawValue,account:a.id,model:model,status:Task.isCancelled ? 499 : 502,outcome:"interrupted")
-                    // A second HTTP head, terminal success, or a replay here would corrupt the conversation.
-                    throw StreamInterrupted()
+                    try await attempt(ex,img:routing,object:object,model:model,op:op,account:account,usageAlias:aliasName,
+                                      writer:writer,trial:trial,clientID:client.id)
+                    return account
+                } catch let refusal as ModelRefusal {
+                    if trial != nil { throw GatewayError.unavailable }
+                    last = (refusal,account)
+                    if !refusal.retryable { break rounds }
                 }
             }
-            let chunk = try await r.body.collect(upTo:24 << 20); var payload = Data(chunk.readableBytesView)
-            if type.lowercased().hasPrefix("text/event-stream") {
-                var final: JSONValue?
-                for line in String(decoding:payload,as:UTF8.self).components(separatedBy:"\n") where line.hasPrefix("data:") {
-                    if let event = try? JSONValue.parse(Data(line.dropFirst(5).utf8)), event["type"]?.stringValue == "response.completed" { final = event["response"] }
-                }
-                guard let final else { throw GatewayError.unavailable }; payload = final.canonicalData
-            } else { guard (try? JSONValue.parse(payload).objectValue) != nil else { throw GatewayError.unavailable } }
-            let parsed=try JSONValue.parse(payload)
-            switch op {
-            case .messages: guard parsed["type"]?.stringValue=="message",parsed["stop_reason"]?.stringValue != nil,parsed["content"]?.arrayValue != nil else {throw GatewayError.unavailable}
-            case .responses: guard parsed["status"]?.stringValue=="completed",parsed["output"]?.arrayValue != nil else {throw GatewayError.unavailable}
-            case .countTokens: guard case .int = parsed["input_tokens"] else {throw GatewayError.unavailable}
-            case .compact: guard parsed["output"]?.arrayValue != nil else {throw GatewayError.unavailable}
-            case .completions: guard parsed["choices"]?.arrayValue != nil else {throw GatewayError.unavailable}
-            }
-            if trial != nil {
-                guard parsed["model"]?.stringValue==model, !EventStreamEvidence.includesTool(parsed)
-                else {throw GatewayError.blocked}
-            }
-            try await write(WireReply(r.status,type:"application/json",data:payload),to:writer)
-            var meter=GatewayMeter();meter.merge(parsed["usage"]);record(img,op:op.rawValue,account:a.id,model:model,status:Int(r.status.code),outcome:"completed",meter:meter,clientID:clientID); return a
+            if tried.isEmpty { break }
         }
-        throw GatewayError.unavailable
+        guard let last else { throw GatewayError.unavailable }
+        record(img,op:op.rawValue,account:last.account.id,model:model,status:Int(last.refusal.reply.status.code),outcome:"refused",clientID:client.id)
+        try await write(last.refusal.reply,to:writer)
+        return nil
+    }
+    private func attempt(_ ex: Exchange,img: GatewayImage,object: [String:JSONValue],model: String,op: GatewayOperation,account a: GatewayAccount,usageAlias: String,writer: Writer,trial:TrialAdmission?,clientID:String) async throws {
+        try Task.checkCancellation()
+        let g=try await currentGrant(a.id,trial:trial)
+        if let trial,trial.journal.trial.accounts[a.index] != a.provider {throw GatewayError.blocked}
+        var headers = ["content-type":"application/json", "accept":"application/json, text/event-stream"]
+        var body = object
+        let target: String
+        switch a.provider {
+        case .claude:
+            target = "https://api.anthropic.com" + op.rawValue + (ex.url.queryItems?.contains(URLQueryItem(name:"beta",value:"true")) == true ? "?beta=true" : "")
+            headers["anthropic-version"] = ex.head.headers.first(name:"anthropic-version") ?? "2023-06-01"
+            headers["anthropic-beta"] = ex.head.headers.first(name:"anthropic-beta")
+            if g.kind == .apiKey { headers["x-api-key"] = g.token } else { headers["authorization"] = "Bearer " + g.token }
+        case .codex where g.kind == .oauth:
+            target = "https://chatgpt.com/backend-api/codex" + String(op.rawValue.dropFirst(3))
+            headers["authorization"] = "Bearer " + g.token; headers["chatgpt-account-id"] = a.workspace
+            if op == .responses { body["store"] = false; body["stream"] = true; if body["instructions"] == nil { body["instructions"] = "" } }
+        case .codex, .openai: target = "https://api.openai.com" + op.rawValue; headers["authorization"] = "Bearer " + g.token
+        case .xai: target = "https://api.x.ai" + op.rawValue; headers["authorization"] = "Bearer " + g.token
+        default: throw GatewayError.unsupported
+        }
+        var usage = UsageAttempt(requestID:ex.id)
+        defer {
+            if img.usage, let current = try? vault.read(), current.usage {
+                usageQueue.append(usage.row(account:a,client:clientID,kind:g.kind,model:model,alias:usageAlias,
+                    op:op,stream:object["stream"]?.boolValue == true,effort:object["reasoning"]?["effort"]?.stringValue),retention:current.queueLifetime)
+            }
+        }
+        let r: HTTPClientResponse
+        do { r = try await transport.send(url:target,method:"POST",headers:headers,payload:JSONValue.object(body).canonicalData) }
+        catch { record(img,op:op.rawValue,account:a.id,model:model,status:502,outcome:"upstream unavailable",clientID:clientID); throw error }
+        guard (200..<300).contains(r.status.code) else {
+            usage.status = Int(r.status.code)
+            if trial != nil { throw GatewayError.unavailable }
+            let refusal = await ModelRefusal(response:r, provider:a.provider,
+                                             immediateFailover:a.disableCooling ?? img.disableCooling ?? false)
+            let seconds = min(3600,max(1,Int(r.headers.first(name:"retry-after") ?? "") ?? 30))
+            if r.status == .tooManyRequests, refusal.retryable, !(a.disableCooling ?? img.disableCooling ?? false) {
+                _ = try? vault.change { s in
+                    guard let account = s.accounts.first(where: { $0.id == a.id }),
+                          !(account.disableCooling ?? s.disableCooling ?? false) else { return }
+                    s.cooldowns[a.id] = Date().addingTimeInterval(TimeInterval(seconds))
+                }
+            }
+            throw refusal
+        }
+        let type = r.headers.first(name:"content-type") ?? "application/json"
+        if type.lowercased().hasPrefix("text/event-stream"), object["stream"]?.boolValue == true {
+            let codec = try await writer.beginEvents(status:r.status)
+            var events = EventStreamEvidence(operation:op)
+            do {
+                for try await chunk in r.body {
+                    if usage.firstByteMs == 0 { usage.firstByteMs = usage.elapsed() }; try Task.checkCancellation();events.feed(chunk.readableBytesView)
+                    guard !events.invalid,trial == nil || (!events.usedTool && !events.modelChanged && (events.reportedModel ?? model)==model
+                        && (!events.terminal || events.reportedModel==model)) else {throw GatewayError.invalid}
+                    try await writer.event(chunk,codec:codec)
+                    if events.terminal || events.failed {break}
+                }
+                guard events.terminal, !events.failed else { throw GatewayError.unavailable }
+                usage.status = 200; usage.meter = events.meter; usage.responseModel = events.reportedModel
+                try await writer.endEvents(codec); record(img,op:op.rawValue,account:a.id,model:model,status:200,outcome:"completed",meter:events.meter,clientID:clientID); return
+            } catch {
+                if events.terminal && !events.failed && !events.invalid && (trial == nil || (!events.usedTool && !events.modelChanged && events.reportedModel==model)) {
+                    record(img,op:op.rawValue,account:a.id,model:model,status:200,outcome:"terminal received",meter:events.meter,clientID:clientID);throw StreamInterrupted()
+                }
+                usage.status = Task.isCancelled ? 499 : 502; usage.meter = events.meter
+                record(img,op:op.rawValue,account:a.id,model:model,status:Task.isCancelled ? 499 : 502,outcome:"interrupted",clientID:clientID)
+                // A second HTTP head, terminal success, or a replay here would corrupt the conversation.
+                throw StreamInterrupted()
+            }
+        }
+        let chunk = try await r.body.collect(upTo:24 << 20); var payload = Data(chunk.readableBytesView)
+        if type.lowercased().hasPrefix("text/event-stream") {
+            var final: JSONValue?
+            for line in String(decoding:payload,as:UTF8.self).components(separatedBy:"\n") where line.hasPrefix("data:") {
+                if let event = try? JSONValue.parse(Data(line.dropFirst(5).utf8)), event["type"]?.stringValue == "response.completed" { final = event["response"] }
+            }
+            guard let final else { throw GatewayError.unavailable }; payload = final.canonicalData
+        } else { guard (try? JSONValue.parse(payload).objectValue) != nil else { throw GatewayError.unavailable } }
+        let parsed=try JSONValue.parse(payload)
+        switch op {
+        case .messages: guard parsed["type"]?.stringValue=="message",parsed["stop_reason"]?.stringValue != nil,parsed["content"]?.arrayValue != nil else {throw GatewayError.unavailable}
+        case .responses: guard parsed["status"]?.stringValue=="completed",parsed["output"]?.arrayValue != nil else {throw GatewayError.unavailable}
+        case .countTokens: guard case .int = parsed["input_tokens"] else {throw GatewayError.unavailable}
+        case .compact: guard parsed["output"]?.arrayValue != nil else {throw GatewayError.unavailable}
+        case .imageGenerate,.imageEdit,.videoGenerate,.videoEdit,.videoExtend: throw GatewayError.unsupported
+        case .completions: guard parsed["choices"]?.arrayValue != nil else {throw GatewayError.unavailable}
+        }
+        if trial != nil {
+            guard parsed["model"]?.stringValue==model, !EventStreamEvidence.includesTool(parsed)
+            else {throw GatewayError.blocked}
+        }
+        usage.status = Int(r.status.code); usage.responseModel = parsed["model"]?.stringValue; usage.meter.merge(parsed["usage"])
+        try await write(WireReply(r.status,type:"application/json",data:payload),to:writer)
+        record(img,op:op.rawValue,account:a.id,model:model,status:Int(r.status.code),outcome:"completed",meter:usage.meter,clientID:clientID)
     }
 }
 struct StreamInterrupted: Error {}

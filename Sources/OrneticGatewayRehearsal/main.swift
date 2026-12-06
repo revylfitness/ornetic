@@ -38,7 +38,12 @@ private func wire(_ port:Int,_ path:String,key:String,body:[String:Any]?=nil) as
 private func check(counts:[Int]) async throws {
     let me=try GatewayPlatform.signingInfo(),binary=URL(fileURLWithPath:CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("OrneticGateway")
     let peer=try GatewayPlatform.signingInfo(binary)
-    guard me.id=="dev.local.profiledeck.gateway.rehearsal",peer.id=="dev.local.profiledeck.gateway.worker",peer.team==me.team else {throw GatewayError.unauthorized}
+    // Debug and release are separate signed families. Never mix their helpers;
+    // this check only starts a temporary worker, not the installed service.
+    let families = ["dev.local.profiledeck", "dev.local.profiledeck.debug"]
+    guard peer.team == me.team, families.contains(where: {
+        me.id == $0 + ".gateway.rehearsal" && peer.id == $0 + ".gateway.worker"
+    }) else { throw GatewayError.unauthorized }
     let incoming=try await ServerBootstrap(group:MultiThreadedEventLoopGroup.singleton).childChannelInitializer{ ch in
         ch.eventLoop.makeCompletedFuture{try ch.pipeline.syncOperations.configureHTTPServerPipeline();try ch.pipeline.syncOperations.addHandler(FictionalProvider())}
     }.bind(host:"127.0.0.1",port:0).get()

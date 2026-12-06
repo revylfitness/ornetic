@@ -48,6 +48,7 @@ public struct GatewayAccount: Identifiable, Codable, Equatable, Sendable {
     public var weight = 1
     public var tier = 0
     public var disableCooling: Bool?
+    public var websockets: Bool? // Only an explicit per-account opt-in selects an upstream WebSocket.
     public init(id: String, index: String, name: String, provider: GatewayProvider, models: [String]?) {
         self.id = id; self.index = index; self.name = name; self.provider = provider; self.models = models
     }
@@ -60,6 +61,7 @@ public struct GatewayAlias: Codable, Equatable, Sendable {
 }
 public struct GatewayClient: Identifiable, Codable, Equatable, Sendable {
     public var id = UUID().uuidString
+    public var historyGroup: String?
     public var name: String
     public var consumers: [String]
     public var pinnedAccount: String?
@@ -117,6 +119,27 @@ public struct GatewayImage: Codable, Sendable {
     public var cooldowns: [String: Date] = [:]
     public var disableCooling: Bool?
     public var retryAccountLimit: Int?
+    public var retryRounds: Int?
+    public var retryMaxInterval: Int?
+    // nil retains HTTP-only behavior for existing vaults. An explicitly
+    // configured Responses WebSocket is independent of streamed HTTP.
+    public var responsesSocketCompression: Bool?
+    public var videoCacheTTL: String?
+    public var videoLifetime: Int { Self.videoSeconds(videoCacheTTL ?? "3h") ?? 10800 }
+    public static func videoSeconds(_ value: String) -> Int? {
+        guard let last = value.last, let factor = ["s":1,"m":60,"h":3600][String(last)] else { return nil }
+        let digits = value.dropLast()
+        guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) }), let n = Int(digits),
+              n > 0, n <= (7 * 86400) / factor else { return nil }
+        return n * factor
+    }
+    public var panelAsset: String?
+    public var disableControlPanel: Bool?
+    public var servesPanel: Bool { disableControlPanel == false && panelAsset == GatewayPanel.digest }
+    public var usageQueueRetention: Int?
+    public var queueLifetime: Int { let n = usageQueueRetention ?? 60; return n <= 0 ? 60 : min(n,3600) }
+    public var httpSettings: GatewayHTTPSettings?
+    public var http: GatewayHTTPSettings { httpSettings ?? .native }
     public var grantHistory:[String:[PortableRotation]]?
     public var spentGrants: Set<String>?
     public var rotations: [String:GrantRotation]?
@@ -125,7 +148,18 @@ public struct GatewayImage: Codable, Sendable {
     public var remoteKeys:[String:String]?
     public var importRevision: String?
     public init() {}
+    // Positive waits (including provider-specific quota floors) are a separate compatibility gate.
+    // Optional fields retain the one-round behavior of vaults written before retry support.
+    static let supportedRetryRounds = 0...3
+    static func supportsRetry(rounds: Int, disableCooling: Bool?, activeOverrides: [Bool?]) -> Bool {
+        supportedRetryRounds.contains(rounds) && (rounds == 0 || (disableCooling == true && !activeOverrides.contains(false)))
+    }
     public func validate() throws {
+        guard videoCacheTTL.map({ Self.videoSeconds($0) != nil }) ?? true,
+              (panelAsset == nil || panelAsset == GatewayPanel.digest), disableControlPanel != false || servesPanel,
+              Self.supportsRetry(rounds: retryRounds ?? 0, disableCooling: disableCooling,
+                                 activeOverrides: accounts.filter(\.enabled).map(\.disableCooling)),
+              (retryMaxInterval ?? 0) >= 0, http.maxBodyBytes >= 0, http.compressionMinBytes >= 0 else { throw GatewayError.unsupported }
         guard schema == 1, (0...65535).contains(port), !instance.isEmpty, !management.isEmpty, (retryAccountLimit ?? 0) >= 0,
               Set(accounts.map(\.id)).count == accounts.count, Set(accounts.map(\.index)).count == accounts.count,
               Set(clients.map(\.id)).count == clients.count, Set(grants.keys) == Set(accounts.map(\.id)),
@@ -148,6 +182,7 @@ public struct GatewayReceipt: Codable, Identifiable, Sendable {
     public var generation: String
     public var meter:GatewayMeter?
     public var clientID:String?
+    public var historyGroup:String?
     public var instance:String?
     public init(operation: String, account: String?, model: String?, status: Int, outcome: String, generation: String) {
         self.operation = operation; self.account = account; self.model = model; self.status = status; self.outcome = outcome; self.generation = generation

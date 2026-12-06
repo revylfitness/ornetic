@@ -63,14 +63,14 @@ public struct MacRecovery:GatewayRecoveryAdapter {
     }
     public func reconcileData(_ j:GatewayHandoff.Journal) async throws {
         guard try await owner() == .vacant else {throw GatewayError.busy}
-        let archive=try EasySource.staged(in:vault)
-        guard archive.revision==j.originalRevision else {throw GatewayError.conflict}
+        let source = EasySource(EasySource.installedRoot), archive = try EasySource.staged(in:vault)
         // Before candidate activation the incumbent's original files are authoritative.
         if try vault.read().instance == archive.candidate.instance {
-            try EasySource(EasySource.installedRoot).reconcileGrants(in:vault,originalRevision:j.originalRevision)
+            try source.reconcileGrants(in:vault,originalRevision:j.originalRevision)
         } else {
-            let p=try EasySource(EasySource.installedRoot).preview(key:vault.workerKey())
-            guard j.candidate==nil,p.revision==archive.revision else {throw GatewayError.conflict}
+            _ = try source.verifyRecoveryArchive(in:vault,journal:j)
+            let p=try source.preview(key:vault.workerKey())
+            guard j.candidate==nil,p.revision==j.originalRevision else {throw GatewayError.conflict}
         }
     }
     public func restoreOriginalPolicy(_ j:GatewayHandoff.Journal) async throws {

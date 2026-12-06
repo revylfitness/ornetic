@@ -302,15 +302,26 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
                 Text(rehearsalEvidence.isEmpty ? "Test the bundled service with fictional accounts. Easy stays on its current port." : rehearsalEvidence).foregroundStyle(.secondary)
             }
             Section("Before switching") {
-                ForEach(Array(Set(p.blockers+(listener?.reasons ?? []))).sorted(),id:\.self){reason in Label(reason,systemImage:"info.circle")}
+                ForEach(switchingReasons(p),id:\.self){reason in Label(reason,systemImage:"info.circle")}
                 if let fields=p.settingsToReview, !fields.isEmpty {
                     DisclosureGroup("Review \(fields.count) settings") {
-                        ForEach(fields,id:\.self){ Text($0).font(.callout.monospaced()).textSelection(.enabled) }
+                        ForEach(fields,id:\.self){ field in
+                            VStack(alignment:.leading,spacing:2) {
+                                Text(field).font(.callout.monospaced()).textSelection(.enabled)
+                                if let why=EasyPreview.explanation(for:field) {Text(why).font(.caption).foregroundStyle(.secondary)}
+                            }
+                        }
                     }
                 }
                 Text("Easy keeps serving this address. No settings or credentials have been changed.").foregroundStyle(.secondary)
             }
         }
+    }
+    private func switchingReasons(_ preview: EasyPreview) -> [String] {
+        var reasons = Set(preview.blockers)
+        reasons.formUnion(preview.handoffRequirements ?? [])
+        reasons.formUnion(listener?.reasons ?? [])
+        return reasons.sorted()
     }
     private func rehearse(_ p:EasyPreview) {
         guard !busy else{return};busy=true

@@ -20,7 +20,7 @@ public struct ControlSnapshot: Codable, Sendable {
     public var configured = false, atLogin = false, usage = false, canRevealManagement = false
     public var state = "Not set up", port = 8317, revision = 0
     public var runningPort: Int?
-    public var generation: String?
+    public var generation: String?, instance: String?
     public var policy: RoutingPolicy = .roundRobin
     public var disableCooling: Bool?
     public var accounts: [GatewayAccount] = []
@@ -32,7 +32,7 @@ public struct ControlSnapshot: Codable, Sendable {
     public init() {}
     public init(image s: GatewayImage) {
         instances=s.remotes ?? []; configured = true; atLogin = s.atLogin; usage = s.usage; canRevealManagement = s.displayManagementKey != nil
-        state = "Stopped"; port = s.port; revision = s.revision; policy = s.policy; accounts = s.accounts
+        state = "Stopped"; port = s.port; revision = s.revision; policy = s.policy; accounts = s.accounts; instance = s.instance
         clients = s.clients.map(ClientDescription.init); aliases = s.aliases; disableCooling=s.disableCooling
         renewable = Set(s.grants.compactMap{ id,g in !g.pending && g.refreshToken != nil && g.oauthClientID != nil ? id:nil })
         needsSignIn = Set(s.grants.compactMap{ id,g in (g.pending && s.rotations?[id]?.received==nil) || (g.kind == .oauth && (g.expires ?? .distantFuture)<Date() && !renewable.contains(id)) ? id:nil })

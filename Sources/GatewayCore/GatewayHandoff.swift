@@ -33,6 +33,7 @@ public struct GatewayHandoff: Sendable {
         public var mutationStarted = false
         public var originalOrneticRevision:Int?
         public var models: [Slot:ModelReceipt]?
+        public var stageContract, finalCopySeal: String?
     }
     let vault: GatewayVault
     public init(_ vault: GatewayVault) { self.vault=vault }
@@ -58,7 +59,19 @@ public struct GatewayHandoff: Sendable {
             guard try existing() == nil, !original.isEmpty,!revision.isEmpty,!trial.accounts.isEmpty,
                   !trial.clientID.isEmpty,!trial.marker.isEmpty,GatewayPlatform.sessionEpoch != "unavailable" else {throw GatewayError.blocked}
             let image:GatewayImage
-            if !vault.isRehearsal || FileManager.default.fileExists(atPath:vault.root.appendingPathComponent("stage/import.sealed").path) {image=try EasySource.staged(in:vault).candidate}
+            var contract: String?
+            if !vault.isRehearsal {
+                let stage = try EasySource.staged(in:vault)
+                let current = try EasySource(EasySource.installedRoot).preview(key:vault.workerKey())
+                guard stage.revision == revision, current.revision == revision, current.blockers.isEmpty,
+                      (current.handoffRequirements ?? []).isEmpty else { throw GatewayError.blocked }
+                if let history = stage.history { guard try EasyHistory.verify(history,in:vault)?.inboxResolved == true else { throw GatewayError.blocked } }
+                image = stage.candidate; contract = stage.contract
+            } else if FileManager.default.fileExists(atPath:vault.root.appendingPathComponent("stage/import.sealed").path) {
+                let stage = try EasySource.staged(in:vault)
+                guard stage.revision == revision else { throw GatewayError.conflict }
+                image = stage.candidate; contract = stage.contract
+            }
             else {image=try vault.read()}
             let enabled=image.accounts.filter(\.enabled)
             guard !enabled.isEmpty,Dictionary(uniqueKeysWithValues:enabled.map{($0.index,$0.provider)})==trial.accounts,
@@ -68,7 +81,7 @@ public struct GatewayHandoff: Sendable {
                       return g.kind == .apiKey || (g.expires ?? .distantPast)>=now.addingTimeInterval(900)
                   }) else {throw GatewayError.blocked}
             var j=Journal(id:UUID(),phase:.armed,originalInstance:original,originalRevision:revision,deadline:now.addingTimeInterval(300),reserved:[],confirmed:[],candidate:nil,trial:trial,session:GatewayPlatform.sessionEpoch,uptimeDeadline:ProcessInfo.processInfo.systemUptime+300)
-            j.originalOrneticRevision=try vault.read().revision;try write(j);return j
+            j.stageContract=contract;j.originalOrneticRevision=try vault.read().revision;try write(j);return j
         }
     }
     private func mutate(_ id:UUID,_ body:(inout Journal)throws->Void) throws {
@@ -86,6 +99,8 @@ public struct GatewayHandoff: Sendable {
         try withExtendedLifetime(lock()){
             let j=try read(),stage=try EasySource.staged(in:vault),old=try vault.read()
             guard j.id==id,j.phase == .copied,j.mutationStarted,valid(j,Date()),
+                  let contract = j.stageContract, let seal = j.finalCopySeal,
+                  try EasySource.verifyFinalCopy(in:vault,revision:j.originalRevision,contract:contract) == seal,
                   stage.revision==verifiedSourceRevision,stage.revision==j.originalRevision else {throw GatewayError.conflict}
             let backup=vault.root.appendingPathComponent("stage/before-activation.sealed")
             if old.instance==stage.candidate.instance {
@@ -105,9 +120,30 @@ public struct GatewayHandoff: Sendable {
             switch (j.phase,phase) {
             case (.armed,.fenced),(.fenced,.copied),(.copied,.testing):
                 guard j.mutationStarted,valid(j,now) else {throw GatewayError.blocked}
+                // No adapter on the installed Mac can yet exclude all independent
+                // senders and refreshers. A phase change is not proof of ownership.
+                guard vault.isRehearsal else { throw GatewayError.blocked }
+                if let contract = j.stageContract, phase == .copied || phase == .testing {
+                    let seal = try EasySource.verifyFinalCopy(in:vault,revision:j.originalRevision,contract:contract)
+                    if phase == .copied { j.finalCopySeal = seal }
+                    else {
+                        let state = try vault.read(), staged = try EasySource.staged(in:vault)
+                        guard j.finalCopySeal == seal, state.instance == staged.candidate.instance,
+                              state.importRevision == j.originalRevision else { throw GatewayError.conflict }
+                    }
+                } else if phase != .fenced, j.stageContract == nil,
+                          FileManager.default.fileExists(atPath:vault.root.appendingPathComponent("stage/import.sealed").path) {
+                    throw GatewayError.blocked
+                }
                 if phase == .testing {guard let candidate,!candidate.isEmpty else {throw GatewayError.invalid};j.candidate=candidate}
-            case (.testing,.committed): guard valid(j,now),j.confirmed==Slot.allCases,
-                                               j.models?[.codex] != nil,j.models?[.claude] != nil else {throw GatewayError.blocked}
+            case (.testing,.committed):
+                guard vault.isRehearsal, valid(j,now),j.confirmed==Slot.allCases,
+                      j.models?[.codex] != nil,j.models?[.claude] != nil else {throw GatewayError.blocked}
+                if let contract = j.stageContract {
+                    guard let seal = j.finalCopySeal,
+                          try EasySource.verifyFinalCopy(in:vault,revision:j.originalRevision,contract:contract) == seal,
+                          valid(j,Date()) else { throw GatewayError.conflict }
+                }
             case (.armed,.restoring),(.fenced,.restoring),(.copied,.restoring),(.testing,.restoring),(.committed,.restoring),(.restoring,.restored):break
             default:throw GatewayError.conflict
             };j.phase=phase

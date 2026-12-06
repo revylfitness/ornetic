@@ -3,10 +3,15 @@ import ProfileKit
 
 public enum GatewayOperation: String, Sendable, Equatable {
     case messages = "/v1/messages", countTokens = "/v1/messages/count_tokens", responses = "/v1/responses", compact = "/v1/responses/compact", completions = "/v1/chat/completions"
+    case imageGenerate = "/v1/images/generations", imageEdit = "/v1/images/edits"
+    case videoGenerate = "/v1/videos/generations", videoEdit = "/v1/videos/edits", videoExtend = "/v1/videos/extensions"
+    public var isMedia: Bool { [.imageGenerate,.imageEdit,.videoGenerate,.videoEdit,.videoExtend].contains(self) }
     public func accepts(_ provider: GatewayProvider) -> Bool {
         switch self { case .messages, .countTokens: provider == .claude
         case .responses, .compact: provider == .codex || provider == .openai
-        case .completions: provider == .openai || provider == .xai }
+        case .completions: provider == .openai || provider == .xai
+        case .imageGenerate,.imageEdit: provider == .xai || provider == .codex || provider == .openai
+        case .videoGenerate,.videoEdit,.videoExtend: provider == .xai }
     }
 }
 public struct HubProxyCall: Codable, Sendable {
@@ -65,25 +70,32 @@ public enum HubOperation: Equatable, Sendable {
 public actor GatewayPool {
     private var counters: [String:Int] = [:]
     public init() {}
-    public func candidates(_ img: GatewayImage, operation: GatewayOperation, model: String, client: GatewayClient, now: Date = Date()) -> [GatewayAccount] {
+    /// Pick at dispatch time: a full pass advances the cursor by every account actually tried.
+    public func next(_ img: GatewayImage, operation: GatewayOperation, model: String, client: GatewayClient,
+                     excluding attempted: Set<String>, now: Date = Date()) -> GatewayAccount? {
+        if let cap = img.retryAccountLimit, cap > 0 && attempted.count >= cap { return nil }
         let all = img.accounts.filter { a in
             guard a.enabled, operation.accepts(a.provider), let grant = img.grants[a.id], (!grant.pending || img.rotations?[a.id]?.received != nil),
                   (client.pinnedAccount == nil || client.pinnedAccount == a.id),
                   (a.disableCooling ?? img.disableCooling ?? false) || (img.cooldowns[a.id] ?? .distantPast) <= now else { return false }
             return a.models?.contains(model) ?? true
         }
-        var answer: [GatewayAccount] = []
         for tier in Set(all.map(\.tier)).sorted(by: >) {
             let group = all.filter { $0.tier == tier }.sorted { $0.id < $1.id }
-            guard img.policy != .firstAvailable, group.count > 1 else { answer += group; continue }
+            guard let first = group.first(where: { !attempted.contains($0.id) }) else { continue }
+            guard img.policy != .firstAvailable, group.count > 1 else { return first }
             let ring = group.flatMap { a in Array(repeating:a, count: img.policy == .weighted ? a.weight : 1) }
             let key = group.map(\.id).joined(separator:"\0") + operation.rawValue + model
-            let index = (counters[key] ?? 0) % ring.count; counters[key] = (index + 1) % ring.count
-            var seen = Set<String>()
-            answer += (0..<ring.count).map { ring[(index + $0) % ring.count] }.filter { seen.insert($0.id).inserted }
+            let start = (counters[key] ?? 0) % ring.count
+            for offset in ring.indices {
+                let index = (start + offset) % ring.count
+                if !attempted.contains(ring[index].id) {
+                    counters[key] = (index + 1) % ring.count
+                    return ring[index]
+                }
+            }
         }
-        if let limit = img.retryAccountLimit, limit > 0 { return Array(answer.prefix(limit)) }
-        return answer
+        return nil
     }
 }
 

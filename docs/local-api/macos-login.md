@@ -2,9 +2,11 @@
 
 **Status: not run.** The fixture supervisor tests exercise process death and session policy, but cannot establish what launchd and Keychain do at a real login. Do not perform this rehearsal in the operator’s current session.
 
-In a disposable Mac login, install the signed build being evaluated in that user's Applications folder. Leave Easy, T3 and both CLI profiles out of this test. Set up Local API without any model keys or provider accounts. Choose an unused port such as 18417 **before** starting it. Turn off the separate preference that opens the Ornetic app itself at login.
+The ZIP from `python3 scripts/gateway/package_login_kit.py` contains the signed candidate and this observation procedure. On the disposable Mac, verify the adjacent checksum with `shasum -a 256 -c Ornetic-login-*.sha256` in the directory containing the ZIP, then extract it with Archive Utility. Leave the observer, its helper and `candidate.json` together. Run `python3 login_rehearsal.py PHASE --port 18417` from that directory for each observation; no source checkout is required.
 
-After each action below, quit the Ornetic app and run `python3 scripts/gateway/login_rehearsal.py PHASE --port 18417` from its source checkout in the disposable account. Substitute the phase from the first column. The script records observations; it never changes login items, stops services, locks Keychain, signs out or sends a model or management request. For the sign-in phases it checks the physical socket **before** asking the supervisor for status, so an XPC query cannot earn credit for starting the worker.
+Use an empty Apple silicon macOS 15+ console login. Copy the included Ornetic.app into that user's Applications folder, open it and set up Local API without model keys or provider accounts. Leave Easy, T3 and both CLI profiles out of this test. Choose a free port such as 18417 **before** starting the service. Turn off the separate preference that opens the Ornetic app itself at login.
+
+After each action below, quit the Ornetic app and run the observer with the phase from the first column. If running from source instead of the kit, use `python3 scripts/gateway/login_rehearsal.py PHASE --port 18417`. The script records observations; it never changes login items, stops services, locks Keychain, signs out or sends a model or management request. For the sign-in phases it checks the physical socket **before** asking the supervisor for status, so an XPC query cannot earn credit for starting the worker. The observer checks the signing team, all gateway helper signatures and the sealed build manifest, and the kit also checks the expected binary and manifest hashes.
 
 | Phase | Action and expected observation |
 |---|---|
@@ -16,5 +18,7 @@ After each action below, quit the Ornetic app and run `python3 scripts/gateway/l
 | `unlocked` | Unlock the disposable keychain. The supervisor must read the same configuration on the same port, without starting the service. |
 
 The owner-only receipt file is `~/Library/Application Support/Ornetic Session Rehearsal/login-evidence.json` in that test user’s home. It records the binary hash, worker and console generations, policy and socket observations. It contains no credentials or account identities. The script refuses an occupied foreign port, a different build, a repeated login masquerading as a new one, or a home with existing CLI/Easy/T3 data. An incomplete sequence is not a pass.
+
+To check the completed file on either Mac, run `python3 login_rehearsal.py --verify-receipt /path/to/login-evidence.json` from the extracted kit. This checks all six observations against the candidate, the three distinct console sessions and the same protected store before and after unlocking. The file records local observations; it is not a hardware attestation.
 
 This is only the login gate. A successful run does not authorize a handoff or prove that the installed Easy instance can drain, restore, and keep the selected T3 environment working. Those conditions are tracked separately in the [compatibility ledger](compatibility.md).
