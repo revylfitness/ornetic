@@ -22,6 +22,7 @@ private final class Listener:NSObject,NSXPCListenerDelegate {
     }
 }
 // Exercise the exact packaged worker supervisor without registering a LaunchAgent or opening a live vault.
+GatewayVault.disallowKeychainInteraction()
 let args=Array(CommandLine.arguments.dropFirst())
 if args==["--check-state"],GatewayPlatform.validInstalledHelper(id:GatewayIdentity.supervisor) {
     do {let v=GatewayVault.live();if v.exists {_=try v.read()};exit(0)} catch {exit(1)}

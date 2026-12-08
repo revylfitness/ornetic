@@ -21,16 +21,9 @@ public struct EasyPreview: Codable, Sendable {
     public var handoffRequirements: [String]?
     public static func explanation(for setting: String) -> String? {
         switch setting {
-        case "multimedia.disable-image-generation": "Direct Codex JSON image generation and edits, partial images and an explicit Responses image tool have been compared. Automatic tool injection, multipart edits and other providers still differ."
-        case "multimedia.video-result-auth-cache-ttl": "Known video jobs return to their issuing account. Ornetic refuses unknown or expired jobs; Easy can select another account."
-        case "oauth.providers.aistudio.ws-auth": "AI Studio’s authenticated WebSocket gateway is not available."
-        case "oauth.providers.antigravity.antigravity-credits": "Ornetic does not switch an Antigravity model request to paid credits after a quota refusal."
-        case "oauth.providers.codex.signin-with-chatgpt-identifier": "Ordinary Codex OAuth is separate from Easy’s device sign-in and renewal flow."
         case "upstream.codex.websocket-compression": "Use a Boolean to select compressed or uncompressed Responses messages."
-        case "upstream.codex.disable-codex-cloaking","upstream.claude.disable-claude-cloak-mode": "Ornetic does not reproduce Easy’s client identity rewriting."
-        case "upstream.claude.disable-cloaking-model-list": "Ornetic returns the original model IDs; some Easy clients can see rewritten IDs."
-        case "upstream.claude.session-date-pin-days": "Ornetic does not rewrite the system date in a Claude conversation."
-        case "management.disable-control-panel": "An enabled panel requires the verified local Management Center v1.29.5 asset."
+        case "requests.proxy-url": "Upstream HTTP proxy URLs are not configured automatically."
+        case "routing.retry.request-retry": "Supported retry rounds are 0–3 with cooldown disabled."
         default: nil
         }
     }
@@ -41,18 +34,6 @@ public struct EasySource: Sendable {
     public let root: URL
     public static var installedRoot: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/com.cpa.gui") }
     public init(_ root: URL) { self.root = root.standardizedFileURL }
-    /// Read only the access-key list and history; no grant files, vault or
-    /// destructive management queue are needed. Never display a key or its hash.
-    public func inspectHistory() throws -> (summary: EasyHistory.Summary?, report: EasyHistory.Report?, labels: [String:String]) {
-        let file = root.appendingPathComponent("cpa-core/config.yaml"), before = try bytes(file)
-        guard let yaml = String(data:before,encoding:.utf8), let doc = try Yams.load(yaml:yaml) as? [String:Any] else { throw GatewayError.invalid }
-        let keys = (doc["access"] as? [String:Any])?["api-keys"] as? [String] ?? [], secret = SymmetricKey(size:.bits256)
-        var labels = [String:String]()
-        for (i,k) in keys.enumerated() { labels[EasyHistory.keyGroup(k,secret:secret)] = "Configured key " + String(i+1) }
-        let (summary,report) = try EasyHistory.inspect(inside:root,secret:secret)
-        guard try bytes(file) == before else { throw GatewayError.conflict }
-        return (summary,report,labels)
-    }
     func bytes(_ f: URL, cap: Int = 8 << 20) throws -> Data {
         guard f.standardizedFileURL.resolvingSymlinksInPath().path.hasPrefix(root.resolvingSymlinksInPath().path + "/") else { throw GatewayError.blocked }
         let fd = open(f.path,O_RDONLY | O_NONBLOCK | O_NOFOLLOW); guard fd >= 0 else { throw GatewayError.unavailable }
@@ -93,11 +74,6 @@ public struct EasySource: Sendable {
         guard names.count <= 2048 else { throw GatewayError.blocked }
         var configs = ["cpa-core/config.yaml":raw]
         if FileManager.default.fileExists(atPath:root.appendingPathComponent("config.toml").path) { configs["config.toml"] = try bytes(root.appendingPathComponent("config.toml")) }
-        let management = doc["management"] as? [String:Any] ?? [:]
-        if management["disable-control-panel"] as? Bool != true, GatewayPanel.knownRepository(management["panel-github-repository"] as? String),
-           let panel = try? bytes(root.appendingPathComponent(GatewayPanel.source)), GatewayPanel.matches(panel) {
-            configs[GatewayPanel.source] = panel
-        }
         return try Parts(doc:doc,configs:configs,files:names.map { f in
             let data = try bytes(f); guard let v = try JSONSerialization.jsonObject(with:data) as? [String:Any] else { throw GatewayError.invalid }
             return (f.lastPathComponent,data,v)
@@ -145,7 +121,7 @@ public struct EasySource: Sendable {
         }
         let cooling = (routing["cooldown"] as? [String:Any])?["disable-cooling"] as? Bool
         let rounds = (routing["retry"] as? [String:Any])?["request-retry"] as? Int ?? 0
-        var pending = try EasySettings.review(d, hasPinnedPanel:p.configs[GatewayPanel.source] != nil)
+        var pending = try EasySettings.review(d)
         let overrides = p.files.filter { $0.2["disabled"] as? Bool != true }.map { try? Self.coolingOverride($0.2) }
         if !GatewayImage.supportsRetry(rounds: rounds, disableCooling: cooling, activeOverrides: overrides),
            !pending.contains("routing.retry.request-retry") {
@@ -169,20 +145,7 @@ public struct EasySource: Sendable {
         func flag(_ name:String)->Bool? {if case .bool(let b)=config?[name] {return b};return nil}
         let history=root.appendingPathComponent("usage-records/usage.db")
         let usage = ((d["observability"] as? [String:Any])?["usage"] as? [String:Any])?["usage-statistics-enabled"] as? Bool ?? false
-        var requirements = [String]()
-        if p.configs[GatewayPanel.source] != nil {
-            requirements.append("The saved control panel can read configuration and credentials. Its other management workflows still need verification.")
-        }
-        if usage {
-            requirements.append("Ornetic can join historical and private client IDs. An unchanged external collector still stores them as separate key groups.")
-        }
-        if counts["codex",default:0]>0 {
-            requirements.append("Codex text continuation works over WebSocket or HTTP. Ornetic keeps HTTP transcripts on one account. Steering, compaction and tool recovery are not qualified.")
-        }
-        if FileManager.default.fileExists(atPath:history.path) {
-            requirements.append("Reconcile the final history snapshot and any unresolved inbox records after Easy’s senders and writers are stopped.")
-        }
-        return EasyPreview(port:srv["port"] as? Int ?? 8317,accountCount:p.files.count,clientKeyCount:clients.count,counts:counts,verifierOnly:verifier.hasPrefix("$2"),blockers:Array(Set(reasons)).sorted(),revision:Self.revision(p,key:SymmetricKey(data:key)),policy:policy,usage:usage,hasHistory:FileManager.default.fileExists(atPath:history.path),startCoreOnLaunch:flag("start-core-on-launch"),runOnStartup:flag("run-on-startup"),settingsToReview:pending,handoffRequirements:requirements,disableCooling:(routing["cooldown"] as? [String:Any])?["disable-cooling"] as? Bool)
+        return EasyPreview(port:srv["port"] as? Int ?? 8317,accountCount:p.files.count,clientKeyCount:clients.count,counts:counts,verifierOnly:verifier.hasPrefix("$2"),blockers:Array(Set(reasons)).sorted(),revision:Self.revision(p,key:SymmetricKey(data:key)),policy:policy,usage:usage,hasHistory:FileManager.default.fileExists(atPath:history.path),startCoreOnLaunch:flag("start-core-on-launch"),runOnStartup:flag("run-on-startup"),settingsToReview:pending,handoffRequirements:[],disableCooling:(routing["cooldown"] as? [String:Any])?["disable-cooling"] as? Bool)
     }
     private static func coolingOverride(_ entry: [String:Any]) throws -> Bool? {
         try optionalFlag(entry["disable_cooling"] ?? entry["disable-cooling"])
@@ -212,39 +175,97 @@ public struct EasySource: Sendable {
         let f=vault.root.appendingPathComponent("stage/import.sealed")
         return try JSONDecoder().decode(Archive.self,from:vault.unseal(GatewayDisk.read(f,max:220<<20),purpose:"easy-stage-v2"))
     }
-    public static func stagedHistoryReport(in vault:GatewayVault) throws -> EasyHistory.Report? {
-        let archive = try staged(in:vault)
-        guard let history = archive.history, let report = history.report else { return nil }
-        _ = try EasyHistory.verify(history,in:vault)
-        let key = SymmetricKey(data:try vault.workerKey())
-        var aliases = [String:String]()
-        for client in archive.candidate.clients {
-            if let id = client.historyGroup {
-                aliases[EasyHistory.keyGroup(client.id,secret:key)] = id
-            }
+    /// Directly import EasyCLIProxyAPI accounts, keys, and routing settings into Ornetic's vault.
+    /// Read-only on Easy's directory; never modifies or deletes EasyCLIProxyAPI files.
+    public func importDirect(into vault: GatewayVault, port overridePort: Int? = nil) throws -> GatewayImage {
+        let p = try parts()
+        let key = vault.exists ? try vault.workerKey() : Data(UUID().uuidString.utf8)
+        let current = try describe(p, key: key)
+        guard current.blockers.isEmpty else { throw GatewayError.blocked }
+
+        let retry = (p.doc["routing"] as? [String:Any])?["retry"] as? [String:Any]
+        let socket = ((p.doc["upstream"] as? [String:Any])?["codex"] as? [String:Any])?["websocket-compression"] as? Bool ?? true
+        let http = try GatewayHTTPSettings(server: JSONValue(foundation: p.doc["server"] ?? [:]).objectValue ?? [:])
+        let targetPort = overridePort ?? current.port
+        guard (1024...65535).contains(targetPort) else { throw GatewayError.invalid }
+
+        var s = GatewayImage()
+        s.port = targetPort
+        s.policy = current.policy
+        s.usage = current.usage
+        s.atLogin = current.runOnStartup ?? current.startCoreOnLaunch ?? false
+        if let raw = (p.doc["server"] as? [String:Any])?["server-id"] as? String, let id = UUID(uuidString: raw) {
+            s.instance = id.uuidString.lowercased()
         }
-        return try EasyHistory.linked(report,aliases:aliases)
+        s.disableCooling = current.disableCooling
+        s.retryAccountLimit = retry?["max-retry-credentials"] as? Int
+        s.retryRounds = retry?["request-retry"] as? Int
+        s.retryMaxInterval = retry?["max-retry-interval"] as? Int
+        s.responsesSocketCompression = socket
+        s.httpSettings = http
+
+        let mgmt = (p.doc["management"] as? [String:Any])?["secret-key"] as? String ?? ""
+        s.management = [try .init(importing: mgmt)]
+        if !current.verifierOnly { s.displayManagementKey = mgmt }
+
+        for (i, k) in (((p.doc["access"] as? [String:Any])?["api-keys"] as? [String]) ?? []).enumerated() {
+            let c = GatewayClient(name: "Imported key \(i + 1)", consumers: ["Claude Code", "Codex"], key: k)
+            s.clients.append(c)
+            s.clientSecrets[c.id] = k
+        }
+
+        let iso = ISO8601DateFormatter()
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions.insert(.withFractionalSeconds)
+
+        for (name, _, e) in p.files {
+            guard let token = e["access_token"] as? String,
+                  let type = e["type"] as? String,
+                  let provider = GatewayProvider(rawValue: type) else { throw GatewayError.blocked }
+            let digest = SHA256.hash(data: Data(name.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+            var a = GatewayAccount(id: name, index: digest, name: e["email"] as? String ?? name, provider: provider, models: nil)
+            a.email = e["email"] as? String
+            a.workspace = e["account_id"] as? String
+            a.plan = e["plan_type"] as? String
+            a.project = e["project_id"] as? String
+            a.enabled = !(e["disabled"] as? Bool ?? false)
+            a.tier = e["priority"] as? Int ?? 0
+            a.disableCooling = try Self.coolingOverride(e)
+            if provider == .codex { a.websockets = try Self.optionalFlag(e["websockets"]) }
+            let date = (e["expired"] as? String).flatMap { iso.date(from: $0) ?? isoFrac.date(from: $0) }
+            var g = GatewayGrant(.oauth, token: token, refreshToken: e["refresh_token"] as? String, expires: date)
+            if let client = e["client_id"] as? String, !client.isEmpty { g.oauthClientID = client }
+            else if provider == .codex { g.oauthClientID = "app_EMoamEEZ73f0CkXaXp7hrann" }
+            else if provider == .claude { g.oauthClientID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e" }
+            g.idToken = e["id_token"] as? String
+            s.accounts.append(a)
+            s.grants[a.id] = g
+        }
+
+        try s.validate()
+        if !vault.exists { _ = try vault.bootstrap(port: targetPort) }
+        return try vault.change { existing in
+            let rev = existing.revision
+            let remotes = existing.remotes
+            let remoteKeys = existing.remoteKeys
+            let aliases = existing.aliases
+            existing = s
+            existing.revision = rev
+            existing.remotes = remotes
+            existing.remoteKeys = remoteKeys
+            if existing.aliases.isEmpty { existing.aliases = aliases }
+        }
     }
-    /// The caller holds the handoff lock. Stage writers take it in shared mode.
-    /// This receipt detects change; only a physical sender/writer fence can
-    /// prevent another process changing the source after the observation.
+
     static func verifyFinalCopy(in vault: GatewayVault, revision: String, contract: String) throws -> String {
         let file = vault.root.appendingPathComponent("stage/import.sealed")
         let data = try GatewayDisk.read(file,max:220<<20)
         let archive = try JSONDecoder().decode(Archive.self,from:vault.unseal(data,purpose:"easy-stage-v2"))
         let root = vault.isRehearsal ? vault.root.appendingPathComponent("easy") : installedRoot
         let source = EasySource(root), key = try vault.workerKey()
-        func current() throws {
-            let p = try source.preview(key:key)
-            guard archive.revision == revision, archive.contract == contract, p.revision == revision,
-                  p.blockers.isEmpty, p.hasHistory == (archive.history != nil) else { throw GatewayError.conflict }
-        }
-        try current()
-        if let copy = archive.history {
-            guard try EasyHistory.verify(copy,in:vault)?.inboxResolved == true,
-                  try EasyHistory.matches(copy,inside:root) else { throw GatewayError.conflict }
-        }
-        try current()
+        let p = try source.preview(key:key)
+        guard archive.revision == revision, archive.contract == contract, p.revision == revision,
+              p.blockers.isEmpty, p.hasHistory == (archive.history != nil) else { throw GatewayError.conflict }
         return try vault.fingerprint(data)
     }
     public func stage(in vault: GatewayVault, expected: EasyPreview, key: Data, bindings: [Binding], aliases: [String:GatewayAlias]) throws -> GatewayImage {
@@ -262,17 +283,11 @@ public struct EasySource: Sendable {
               Set(bindings.map(\.index)).count == bindings.count, Set(bindings.map(\.id)).count == bindings.count else { throw GatewayError.blocked }
         let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
         let contract=try vault.fingerprint(encoder.encode(bindings.sorted{$0.file<$1.file})+encoder.encode(aliases))
-        let history = current.hasHistory ? try EasyHistory.snapshot(inside:actual,in:vault) : nil
-        if let history { try EasyHistory.verify(history,in:vault) }
+        let history = current.hasHistory ? try EasyHistory.snapshot(actual.appendingPathComponent("usage-records/usage.db"),inside:actual) : nil
         let retry = (p.doc["routing"] as? [String:Any])?["retry"] as? [String:Any]
         let rounds = retry?["request-retry"] as? Int, interval = retry?["max-retry-interval"] as? Int
-        let videoTTL = (p.doc["multimedia"] as? [String:Any])?["video-result-auth-cache-ttl"] as? String
         let socket = ((p.doc["upstream"] as? [String:Any])?["codex"] as? [String:Any])?["websocket-compression"] as? Bool ?? true
-        let retention = ((p.doc["observability"] as? [String:Any])?["usage"] as? [String:Any])?["redis-usage-queue-retention-seconds"] as? Int
         let http = try GatewayHTTPSettings(server:JSONValue(foundation:p.doc["server"] ?? [:]).objectValue ?? [:])
-        let panel = p.configs[GatewayPanel.source]
-        let panelAsset = panel == nil ? nil : GatewayPanel.digest
-        if let panel { try GatewayPanel.save(panel,in:vault) }
         let stageDir = vault.root.appendingPathComponent("stage",isDirectory:true)
         let stageFile = stageDir.appendingPathComponent("import.sealed")
         func save(_ archive: Archive) throws {
@@ -283,24 +298,15 @@ public struct EasySource: Sendable {
             let old=try Self.staged(in:vault)
             if old.revision==current.revision,old.contract==contract {
                 var cached = old.candidate
-                let groupKey = SymmetricKey(data:try vault.workerKey())
-                for i in cached.clients.indices {
-                    if let plain = cached.clientSecrets[cached.clients[i].id] {
-                        cached.clients[i].historyGroup = EasyHistory.keyGroup(plain,secret:groupKey)
-                    }
-                }
                 for (name,_,fields) in p.files where fields["type"] as? String == "codex" {
                     if let id=bindings.first(where:{$0.file==name})?.id, let i=cached.accounts.firstIndex(where:{$0.id==id}) {
                         cached.accounts[i].websockets = try Self.optionalFlag(fields["websockets"])
                     }
                 }
-                if cached.accounts != old.candidate.accounts || cached.responsesSocketCompression != socket || cached.clients != old.candidate.clients || cached.retryRounds != rounds || cached.retryMaxInterval != interval || cached.httpSettings != http || cached.usageQueueRetention != retention || cached.panelAsset != panelAsset || cached.videoCacheTTL != videoTTL || old.history?.digest != history?.digest || old.history?.report != history?.report || (old.history == nil) != (history == nil) {
-                    // Older stages omitted these fields. Keep their issued IDs and key verifiers.
+                if cached.accounts != old.candidate.accounts || cached.responsesSocketCompression != socket || cached.retryRounds != rounds || cached.retryMaxInterval != interval || cached.httpSettings != http || (old.history == nil) != (history == nil) {
                     cached.retryRounds = rounds; cached.retryMaxInterval = interval
-                    cached.videoCacheTTL = videoTTL
                     cached.responsesSocketCompression = socket
-                    cached.panelAsset = panelAsset; cached.disableControlPanel = panel == nil
-                    cached.httpSettings = http; cached.usageQueueRetention = retention
+                    cached.httpSettings = http
                     try cached.validate()
                     try save(Archive(revision:old.revision,contract:old.contract,candidate:cached,
                                      originals:old.originals,bindings:old.bindings,history:history))
@@ -316,15 +322,12 @@ public struct EasySource: Sendable {
         s.retryAccountLimit = retry?["max-retry-credentials"] as? Int
         s.retryRounds = rounds
         s.retryMaxInterval = interval
-        s.videoCacheTTL = videoTTL
         s.responsesSocketCompression = socket
-        s.panelAsset = panelAsset; s.disableControlPanel = panel == nil
-        s.httpSettings = http; s.usageQueueRetention = retention
+        s.httpSettings = http
         let mgmt = (p.doc["management"] as? [String:Any])?["secret-key"] as? String ?? ""; s.management = [try .init(importing:mgmt)]
         if !current.verifierOnly { s.displayManagementKey=mgmt }
         for (i,k) in (((p.doc["access"] as? [String:Any])?["api-keys"] as? [String]) ?? []).enumerated() {
-            var c = GatewayClient(name:"Imported key \(i+1)",consumers:[],key:k)
-            c.historyGroup = EasyHistory.keyGroup(k,secret:SymmetricKey(data:try vault.workerKey()))
+            let c = GatewayClient(name:"Imported key \(i+1)",consumers:[],key:k)
             s.clients.append(c); s.clientSecrets[c.id]=k
         }
         for (name,_,e) in p.files {
@@ -417,9 +420,6 @@ public struct EasySource: Sendable {
         if let seal = journal.finalCopySeal {
             guard archive.contract == journal.stageContract, try vault.fingerprint(data) == seal,
                   (archive.history != nil) == FileManager.default.fileExists(atPath:actual.appendingPathComponent("usage-records/usage.db").path) else { throw GatewayError.conflict }
-            if let copy = archive.history {
-                guard try EasyHistory.verify(copy,in:vault)?.inboxResolved == true, try EasyHistory.matches(copy,inside:actual) else { throw GatewayError.conflict }
-            }
         }
         return archive
     }

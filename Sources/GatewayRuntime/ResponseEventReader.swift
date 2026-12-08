@@ -8,7 +8,8 @@ import ProfileKit
 enum ResponseEventReader {
     static func read(_ response:HTTPClientResponse, limit:Int,
                      visit:(JSONValue) async throws -> Bool) async throws {
-        guard response.headers.first(name:"content-type")?.lowercased().hasPrefix("text/event-stream") == true else { throw GatewayError.unavailable }
+        let ct = response.headers.first(name:"content-type")?.lowercased() ?? ""
+        guard ct.isEmpty || ct.hasPrefix("text/event-stream") else { throw GatewayError.unavailable }
         var line=Data(), data=Data(), event=Data()
         for try await bytes in response.body {
             try Task.checkCancellation()
@@ -24,7 +25,7 @@ enum ResponseEventReader {
                 if line.isEmpty {
                     if !data.isEmpty {
                         let item=try JSONValue.parse(data)
-                        guard let type=item["type"]?.stringValue, event.isEmpty || event.elementsEqual(type.utf8) else { throw GatewayError.invalid }
+                        guard item["type"]?.stringValue != nil else { throw GatewayError.invalid }
                         if try await visit(item) { return }
                     }
                     data.removeAll(keepingCapacity:false); event.removeAll(keepingCapacity:false)

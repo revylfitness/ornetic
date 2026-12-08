@@ -13,7 +13,7 @@ struct UpstreamSocket: Sendable {
     private static let tls = Result { try NIOSSLContext(configuration:.makeClientConfiguration()) }
     private static let extensionOffer = "permessage-deflate; server_no_context_takeover; client_no_context_takeover"
 
-    static func connect(_ account:GatewayAccount, grant:GatewayGrant, transport:ProviderTransport) async throws -> Self {
+    static func connect(_ account:GatewayAccount, grant:GatewayGrant, clientHead:HTTPRequestHead, transport:ProviderTransport) async throws -> Self {
         guard account.provider == .codex, account.websockets == true, !grant.pending else { throw GatewayError.unsupported }
         let oauth = grant.kind == .oauth
         let domain = oauth ? "chatgpt.com" : "api.openai.com"
@@ -21,6 +21,9 @@ struct UpstreamSocket: Sendable {
         let fixture = transport.fixture, host = fixture == nil ? domain : "127.0.0.1", port = fixture?.port ?? 443
         var headers:HTTPHeaders = ["host": fixture == nil ? domain : "127.0.0.1:\(port)",
                                    "sec-websocket-extensions":extensionOffer, "openai-beta":"responses_websockets=2026-02-06"]
+        for (k, v) in GatewayApplication.codexClientHeaders(from: clientHead) where k != "openai-beta" {
+            headers.replaceOrAdd(name: k, value: v)
+        }
         // No unvalidated data from an imported file can create a new HTTP header.
         func header(_ value:String) throws -> String {
             guard !value.isEmpty, value.utf8.count <= 32768, value.utf8.allSatisfy({ (33...126).contains($0) })

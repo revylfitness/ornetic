@@ -7,7 +7,7 @@ import ProfileKit
 
 public enum GatewayServer {
     public static func run(vault: GatewayVault, port: Int, transport: ProviderTransport, generation: String = UUID().uuidString, ready: @escaping @Sendable (GatewayReadiness) throws -> Void) async throws {
-        guard (0...65535).contains(port), vault.isRehearsal == (transport.fixture != nil),
+        guard (0...65535).contains(port), (vault.isRehearsal || transport.fixture == nil),
               !vault.isRehearsal || port == 0 || (1024...65535).contains(port) && port != 8317 else { throw GatewayError.invalid }
         let img = try vault.read()
         let lock = try GatewayFileLock(vault.root.appendingPathComponent("worker.lock"),wait:false); defer { withExtendedLifetime(lock) {} }

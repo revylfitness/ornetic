@@ -65,7 +65,6 @@ public struct GatewayHandoff: Sendable {
                 let current = try EasySource(EasySource.installedRoot).preview(key:vault.workerKey())
                 guard stage.revision == revision, current.revision == revision, current.blockers.isEmpty,
                       (current.handoffRequirements ?? []).isEmpty else { throw GatewayError.blocked }
-                if let history = stage.history { guard try EasyHistory.verify(history,in:vault)?.inboxResolved == true else { throw GatewayError.blocked } }
                 image = stage.candidate; contract = stage.contract
             } else if FileManager.default.fileExists(atPath:vault.root.appendingPathComponent("stage/import.sealed").path) {
                 let stage = try EasySource.staged(in:vault)

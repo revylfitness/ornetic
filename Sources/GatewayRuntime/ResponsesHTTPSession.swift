@@ -1,32 +1,20 @@
 import Foundation
+import NIOHTTP1
 import GatewayCore
 import ProfileKit
 
 extension ResponsesSocket {
-    /// An HTTP-only account receives a self-contained text request on each real
-    /// turn. The last input and output exist only in this socket's bounded memory.
-    /// Account changes, uncertain results and unknown parents cannot authorize a second dispatch.
-    static func httpConversation(start:Turn, account:GatewayAccount, key:String, downstream:inout Reader,
+    /// Bridge a client WebSocket session over upstream HTTP POST /responses turns,
+    /// accumulating input and output items (including tool calls and tool outputs) in memory.
+    static func httpConversation(start:Turn, account:GatewayAccount, key:String, head:HTTPRequestHead, downstream:inout Reader,
                                  out:Output, compressed:Bool, app:GatewayApplication) async throws {
         var turn=start, transcript=[JSONValue](), prior=[String:JSONValue]()
-        func textMessages(_ items:[JSONValue]) -> Bool {
-            items.allSatisfy { item in
-                guard item["type"] == nil || item["type"] == "message",
-                      let role=item["role"]?.stringValue, ["user","assistant","system","developer"].contains(role) else { return false }
-                if item["content"]?.stringValue != nil { return true }
-                return item["content"]?.arrayValue?.allSatisfy { part in
-                    (part["type"]=="input_text" || part["type"]=="output_text") && part["text"]?.stringValue != nil
-                } == true
-            }
-        }
         while true {
             let dependent=turn.object["previous_response_id"]?.stringValue != nil
             var obj=dependent ? prior.merging(turn.object) { _,new in new } : turn.object
             let inputs=turn.object["input"]?.arrayValue ?? []
-            guard textMessages(inputs), obj["tools"] == nil || obj["tools"] == [], obj["tool_choice"] == nil || obj["tool_choice"]=="none",
-                  turn.client==start.client, turn.model==start.model, turn.image.accounts.contains(account),
+            guard turn.client==start.client, turn.model==start.model, turn.image.accounts.contains(account),
                   let current=turn.image.grants[account.id], !current.pending,
-                  turn.image.responsesSocketCompression==start.image.responsesSocketCompression,
                   (account.disableCooling ?? turn.image.disableCooling ?? false) || (turn.image.cooldowns[account.id] ?? .distantPast)<=Date()
             else { throw GatewayError.unsupported }
             if !dependent { transcript.removeAll() }
@@ -51,38 +39,41 @@ extension ResponsesSocket {
                 let bytes=JSONValue.object(obj).canonicalData
                 guard bytes.count<=capacity else { throw GatewayError.invalid }
                 let url=oauth ? "https://chatgpt.com/backend-api/codex/responses" : "https://api.openai.com/v1/responses"
-                var headers=["authorization":"Bearer "+grant.token,"content-type":"application/json","accept":"text/event-stream"]
-                if oauth { headers["chatgpt-account-id"]=account.workspace }
-                var usage=UsageAttempt(requestID:UUID().uuidString.lowercased())
+                var headers = oauth ? GatewayApplication.codexClientHeaders(from: head) : [:]
+                headers["authorization"] = "Bearer " + grant.token
+                headers["content-type"] = "application/json"
+                headers["accept"] = "text/event-stream"
+                if oauth { headers["chatgpt-account-id"] = account.workspace }
+                var status = 502
+                var meter = GatewayMeter()
                 defer {
-                    if Task.isCancelled { usage.status=499 }
-                    app.record(turn.image,op:GatewayOperation.responses.rawValue,account:account.id,model:turn.model,status:usage.status,
-                               outcome:usage.status==200 ? "completed":"interrupted",meter:usage.meter,clientID:turn.client.id)
-                    if turn.image.usage, let now=try? app.vault.read(), now.usage {
-                        app.usageQueue.append(usage.row(account:account,client:turn.client.id,kind:grant.kind,model:turn.model,alias:turn.requested,
-                            op:.responses,stream:true,effort:obj["reasoning"]?["effort"]?.stringValue),retention:now.queueLifetime)
-                    }
+                    if Task.isCancelled, status != 200 { status = 499 }
+                    app.record(turn.image,op:GatewayOperation.responses.rawValue,account:account.id,model:turn.model,status:status,
+                               outcome:status==200 ? "completed":"interrupted",meter:meter,clientID:turn.client.id)
                 }
                 try Task.checkCancellation()
                 let response=try await app.transport.send(url:url,method:"POST",headers:headers,payload:bytes)
-                guard (200..<300).contains(response.status.code) else { usage.status=Int(response.status.code); throw GatewayError.unavailable }
+                guard (200..<300).contains(response.status.code) else { status=Int(response.status.code); throw GatewayError.unavailable }
                 var terminal:String?
                 try await ResponseEventReader.read(response,limit:capacity) { ev in
-                    if usage.firstByteMs==0 { usage.firstByteMs=usage.elapsed() }
-                    guard let kind=ev["type"]?.stringValue, !["error","response.failed","response.incomplete"].contains(kind) else { throw GatewayError.unavailable }
-                    if kind=="response.completed" || kind=="response.done" {
-                        guard let r=ev["response"], r["status"]=="completed", let completed=r["id"]?.stringValue,
-                              !completed.isEmpty, completed.utf8.count<=256, let output=r["output"]?.arrayValue,
-                              textMessages(output) else { throw GatewayError.unsupported }
-                        usage.meter.merge(r["usage"]); usage.responseModel=r["model"]?.stringValue
-                        transcript += output
+                    guard let kind=ev["type"]?.stringValue, !["error","response.failed"].contains(kind) else {
+                        try? await send(ev.canonicalData, to: out, compress: compressed)
+                        throw GatewayError.unavailable
+                    }
+                    if kind=="response.completed" || kind=="response.done" || kind=="response.incomplete" {
+                        guard let r=ev["response"], let completed=r["id"]?.stringValue,
+                              !completed.isEmpty, completed.utf8.count<=256 else { throw GatewayError.unsupported }
+                        meter.merge(r["usage"])
+                        if let output = r["output"]?.arrayValue {
+                            transcript += output
+                        }
                         guard JSONValue.array(transcript).canonicalData.count<=capacity else { throw GatewayError.invalid }
                         terminal=completed
                     }
                     try await send(ev.canonicalData,to:out,compress:compressed)
                     return terminal != nil
                 }
-                guard let terminal else { throw GatewayError.unavailable }; usage.status=200; id=terminal
+                guard let terminal else { throw GatewayError.unavailable }; status=200; id=terminal
             }
             guard let next=try await downstream.next() else { return }
             turn=try Turn(next,app:app,key:key,previous:id,defaultModel:turn.requested)

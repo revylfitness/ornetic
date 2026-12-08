@@ -2,7 +2,7 @@
 """Measure cancellation, pre-output failures and peer progress through the real worker."""
 import contextlib,http.client,http.server,json,pathlib,select,socket,struct,subprocess,sys,tempfile,threading,time
 from client_rehearsal import service
-from http_rehearsal import request,api,model,root,lab,configure
+from http_rehearsal import request,api,model,root,lab
 bindir=pathlib.Path(sys.argv[1]).resolve() if len(sys.argv)>1 else root/".build/debug"
 class Pressure(http.server.BaseHTTPRequestHandler):
     def log_message(self,*_):pass
@@ -42,7 +42,6 @@ def run():
             def ready(p):
                 j=json.loads((folder/"ready.json").read_bytes());return j["port"] if j["pid"]==p.pid else None
             with service([bindir/"OrneticGateway","--rehearsal",folder,"http://127.0.0.1:"+str(stub.server_port),"0"],folder,ready) as port:
-                configure(port,{"routing":{"cooldown":{"disable-cooling":True},"retry":{"request-retry":3}}})
                 def body(case):return {"model":"opus","stream":True,"messages":[],"max_tokens":10,"metadata":{"case":case}}
                 for case in ["cancel-before-token","stalled"]:
                     stub.opened.clear();stub.closed.clear()

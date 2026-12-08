@@ -3,15 +3,10 @@ import ProfileKit
 
 public enum GatewayOperation: String, Sendable, Equatable {
     case messages = "/v1/messages", countTokens = "/v1/messages/count_tokens", responses = "/v1/responses", compact = "/v1/responses/compact", completions = "/v1/chat/completions"
-    case imageGenerate = "/v1/images/generations", imageEdit = "/v1/images/edits"
-    case videoGenerate = "/v1/videos/generations", videoEdit = "/v1/videos/edits", videoExtend = "/v1/videos/extensions"
-    public var isMedia: Bool { [.imageGenerate,.imageEdit,.videoGenerate,.videoEdit,.videoExtend].contains(self) }
     public func accepts(_ provider: GatewayProvider) -> Bool {
         switch self { case .messages, .countTokens: provider == .claude
         case .responses, .compact: provider == .codex || provider == .openai
-        case .completions: provider == .openai || provider == .xai
-        case .imageGenerate,.imageEdit: provider == .xai || provider == .codex || provider == .openai
-        case .videoGenerate,.videoEdit,.videoExtend: provider == .xai }
+        case .completions: provider == .openai || provider == .xai }
     }
 }
 public struct HubProxyCall: Codable, Sendable {
@@ -132,9 +127,8 @@ public struct EventStreamEvidence: Sendable {
                     reportedModel=name
                 }
                 let type=payloadType ?? event
-                if !event.isEmpty,let payloadType,event != payloadType {invalid=true;return}
-                if (operation == nil || operation == .messages) && type=="message_stop" && payloadType==type {terminal=true}
-                if (operation == nil || operation == .responses) && type=="response.completed" && obj?["response"]?["status"]?.stringValue=="completed" {terminal=true}
+                if (operation == nil || operation == .messages) && type=="message_stop" {terminal=true}
+                if (operation == nil || operation == .responses) && (type=="response.completed" || type=="response.done") {terminal=true}
                 if (operation == nil || operation == .completions) && data=="[DONE]" {terminal=true}
                 if Self.includesTool(obj) || Self.includesTool(obj?["response"]) || Self.includesTool(obj?["message"]) ||
                     Self.includesTool(obj?["item"]) || Self.includesTool(obj?["content_block"]) || Self.includesTool(obj?["delta"]) ||

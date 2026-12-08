@@ -17,43 +17,9 @@ do {
         let a=try FaultRehearsal(root:URL(fileURLWithPath:args[1]),stub:stub,binary:URL(fileURLWithPath:args[3]),port:port)
         try await GatewayRescue.watch(vault:a.vault){try await GatewayRecovery(a.vault).run(a)};exit(0)
     }
-    if args.first=="watch-reference",args.count==3,let port=Int(args[2]) {
-        let vault=try GatewayVault.rehearsal(URL(fileURLWithPath:args[1]))
-        let adapter=try ReferenceRecovery(vault:vault,port:port)
-        try await GatewayRescue.watch(vault:vault){ try await GatewayRecovery(vault).run(adapter) };exit(0)
-    }
     guard args.count == 2 else { throw GatewayError.invalid }
     let vault = try GatewayVault.rehearsal(URL(fileURLWithPath:args[1]))
     switch args[0] {
-    case "seed-images":
-        _ = try vault.bootstrap(port:18439)
-        try vault.change { s in
-            s.management = [KeyVerifier("fictional-management")]; s.displayManagementKey = nil
-            s.clients = [.init(name:"Images",consumers:[],key:"fictional-image-client")]
-            let a=GatewayAccount(id:"image-fixture",index:"idx-image",name:"Fixture",provider:.codex,models:["gpt-image-2","gpt-6.1-sol"])
-            s.accounts=[a]; s.grants[a.id] = .init(.apiKey,token:"fictional-image-account")
-        }
-    case "seed-media":
-        _ = try vault.bootstrap(port:18439)
-        try vault.change { s in
-            s.management = [KeyVerifier("fixture-management")]; s.displayManagementKey = nil
-            s.clients = ["fixture-media","fixture-other"].map { .init(name:$0,consumers:[],key:$0) }
-            s.videoCacheTTL = "2s"
-            for name in ["a","b"] {
-                let a = GatewayAccount(id:name,index:"idx-"+name,name:name,provider:.xai,models:["grok-imagine-video","grok-imagine-image"])
-                s.accounts.append(a); s.grants[name] = .init(.apiKey,token:"fixture-xai-"+name)
-            }
-        }
-    case "verify-history":
-        let stage = try EasySource.staged(in:vault)
-        guard let copy = stage.history, let summary = try EasyHistory.verify(copy,in:vault) else { throw GatewayError.unavailable }
-        print(String(decoding:try JSONEncoder().encode(summary),as:UTF8.self))
-    case "history-groups":
-        guard let report = try EasySource.stagedHistoryReport(in:vault) else { throw GatewayError.unavailable }
-        let stage = try EasySource.staged(in:vault)
-        struct Output: Encodable { let report: EasyHistory.Report; let clients: [String:String]; let order: [String] }
-        let clients = Dictionary(uniqueKeysWithValues:stage.candidate.clients.compactMap { c in c.historyGroup.map { (c.id,$0) } })
-        print(String(decoding:try JSONEncoder().encode(Output(report:report,clients:clients,order:stage.candidate.clients.compactMap(\.historyGroup))),as:UTF8.self))
     case "arm-import":
         let stage = try EasySource.staged(in:vault), s = stage.candidate
         guard let client = s.clients.first else { throw GatewayError.unconfigured }

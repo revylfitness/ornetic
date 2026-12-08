@@ -49,19 +49,6 @@ def request(port,path,key,body=None):
         r=c.getresponse();raw=r.read();return r.status,(json.loads(raw) if "application/json" in (r.getheader("content-type") or "") else raw)
     finally:c.close()
 mg,model="fixture-management","fixture-model"
-def configure(port, changes):
-    path = "/v8/management/config"
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    try:
-        headers = {"Authorization": "Bearer "+mg, "Content-Type": "application/json"}
-        conn.request("GET",path,headers=headers)
-        res = conn.getresponse(); res.read()
-        assert res.status == 200 and (etag := res.getheader("ETag"))
-        conn.request("PATCH",path,json.dumps({"server":{"port":port},**changes}),headers={**headers,"If-Match":etag})
-        res = conn.getresponse(); res.read()
-        assert res.status == 200
-    finally:
-        conn.close()
 def api(port,idx,target,method="GET",data=None):
     b={"auth_index":"idx-"+idx,"method":method,"url":target,"header":{"Authorization":"Bearer $TOKEN$","Host":"not-forwarded.invalid"}}
     if data is not None:b["data"]=json.dumps(data)
@@ -121,7 +108,16 @@ def run():
                 assert "fictional" not in json.dumps(log) and "fixture-model" not in json.dumps(log)
                 print("PASS round robin, alias, reasoning, tool deltas, nonstream conversion, truncated stream without replay")
                 def cooling(disabled):
-                    configure(port,{"routing":{"cooldown":{"disable-cooling":disabled}}})
+                    config="/v8/management/config"
+                    c=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+                    try:
+                        headers={"Authorization":"Bearer "+mg,"Content-Type":"application/json"}
+                        c.request("GET",config,headers=headers);res=c.getresponse();res.read()
+                        assert res.status==200 and (etag:=res.getheader("ETag"))
+                        headers["If-Match"]=etag
+                        c.request("PATCH",config,json.dumps({"server":{"port":port},"routing":{"cooldown":{"disable-cooling":disabled}}}),headers)
+                        res=c.getresponse();res.read();assert res.status==200
+                    finally:c.close()
                 limited={**req,"input":"fixture-rate-limited"}
                 cooling(True)
                 assert request(port,"/v1/responses",model,limited)[0]==429 and request(port,"/v1/responses",model,req)[0]==200

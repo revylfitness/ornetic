@@ -69,6 +69,24 @@ public struct GatewayVault: Sendable {
         return Self(root: GatewayDisk.liveRoot, isolated:false, suppliedKey:SymmetricKey(data:k))
     }
     public var exists: Bool { FileManager.default.fileExists(atPath: root.appendingPathComponent("state.sealed").path) }
+
+    /// Suppress legacy file-based Keychain password dialogs in headless helper processes.
+    public static func disallowKeychainInteraction() {
+        _ = SecKeychainSetUserInteractionAllowed(false)
+    }
+
+    private static func loginKeychainUnlocked() -> Bool {
+        let path = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Keychains/login.keychain-db").path
+        var ref: SecKeychain?
+        if SecKeychainOpen(path, &ref) != errSecSuccess || ref == nil {
+            guard SecKeychainCopyDefault(&ref) == errSecSuccess else { return true }
+        }
+        guard let keychain = ref else { return true }
+        var status: SecKeychainStatus = 0
+        guard SecKeychainGetStatus(keychain, &status) == errSecSuccess else { return true }
+        return (status & kSecUnlockStateStatus) != 0
+    }
+
     private func key(create: Bool) throws -> SymmetricKey {
         if let suppliedKey { return suppliedKey }
         if isolated {
@@ -77,6 +95,8 @@ public struct GatewayVault: Sendable {
             guard create && !FileManager.default.fileExists(atPath: f.path) else { throw GatewayError.locked }
             let k = SymmetricKey(size: .bits256); try GatewayDisk.write(k.withUnsafeBytes { Data($0) }, to:f); return k
         }
+        // File-based login.keychain-db ignores kSecUseAuthenticationUIFail and blocks on a GUI prompt when locked.
+        guard Self.loginKeychainUnlocked() else { throw GatewayError.locked }
         let q: [String: Any] = [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:"dev.local.profiledeck.gateway.v1", kSecAttrAccount as String:"vault"]
         var find = q; find[kSecReturnData as String] = true; find[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
         var item: CFTypeRef?; let code = SecItemCopyMatching(find as CFDictionary, &item)

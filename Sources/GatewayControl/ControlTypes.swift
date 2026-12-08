@@ -4,7 +4,7 @@ import GatewayCore
 public enum ControlVerb: String, Codable, Sendable {
     case addInstance, readInstance, saveInstance, removeInstance
     case beginSignIn, finishSignIn, renewAccount
-    case status, setup, start, stop, configure, addAccount, enableAccount, removeAccount, issueKey, revokeKey, revealKey, addManagementKey, setAlias, removeAlias, previewImport, restore
+    case status, setup, start, stop, configure, addAccount, enableAccount, removeAccount, issueKey, revokeKey, revealKey, addManagementKey, setAlias, removeAlias, previewImport, importEasy, restore
 }
 public struct ControlRequest: Codable, Sendable {
     public var verb: ControlVerb

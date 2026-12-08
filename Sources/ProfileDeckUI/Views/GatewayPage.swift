@@ -82,6 +82,15 @@ import GatewayCore
                 return .init(preview:p,listener:listener) }
             catch {return .init(error:"The Easy configuration could not be verified.")}
         }
+        if r.verb == .importEasy, !isDemo, !GatewayRegistration.enabled {
+            do {
+                try GatewayRegistration.enable()
+                if GatewayRegistration.needsApproval {
+                    state.state = "Allow Ornetic in Login Items"
+                    return .init(error: "Allow Ornetic in Login Items first, then click Import again.")
+                }
+            } catch { return .init(error: error.localizedDescription) }
+        }
         guard !isDemo,GatewayRegistration.enabled else {return .init(error:"Set up the Local API in the installed Ornetic app first.")}
         working=true; defer {working=false}
         let reply=await GatewayClientConnection.perform(r); if let s=reply.snapshot {state=s};notice=reply.error ?? reply.message ?? "";return reply
@@ -297,31 +306,34 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
                 LabeledContent("Management key",value:p.verifierOnly ? "Retained · cannot display":"Configured")
                 if p.hasHistory {LabeledContent("Usage history",value:"Present")}
             }
-            Section("Rehearsal") {
-                Button(busy ? "Checking…":"Test on a Spare Port"){rehearse(p)}.disabled(demo || busy)
-                Text(rehearsalEvidence.isEmpty ? "Test the bundled service with fictional accounts. Easy stays on its current port." : rehearsalEvidence).foregroundStyle(.secondary)
-            }
-            Section("Before switching") {
-                ForEach(switchingReasons(p),id:\.self){reason in Label(reason,systemImage:"info.circle")}
-                if let fields=p.settingsToReview, !fields.isEmpty {
-                    DisclosureGroup("Review \(fields.count) settings") {
-                        ForEach(fields,id:\.self){ field in
-                            VStack(alignment:.leading,spacing:2) {
-                                Text(field).font(.callout.monospaced()).textSelection(.enabled)
-                                if let why=EasyPreview.explanation(for:field) {Text(why).font(.caption).foregroundStyle(.secondary)}
+            Section("Import") {
+                if !p.blockers.isEmpty {
+                    ForEach(p.blockers, id: \.self) { reason in Label(reason, systemImage: "exclamationmark.triangle") }
+                    if let fields = p.settingsToReview, !fields.isEmpty {
+                        DisclosureGroup("Review \(fields.count) settings") {
+                            ForEach(fields, id: \.self) { field in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(field).font(.callout.monospaced()).textSelection(.enabled)
+                                    if let why = EasyPreview.explanation(for: field) { Text(why).font(.caption).foregroundStyle(.secondary) }
+                                }
                             }
                         }
                     }
+                } else {
+                    Button(busy ? "Importing…" : "Import into Ornetic") {
+                        invoke(.importEasy, [:])
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(demo || busy)
+                    Text("Copies your accounts, client keys, management key, and routing settings without modifying EasyCLIProxyAPI. Quit EasyCLIProxyAPI before starting Ornetic on port \(p.port) so both apps don't refresh the same OAuth tokens.")
+                        .foregroundStyle(.secondary)
                 }
-                Text("Easy keeps serving this address. No settings or credentials have been changed.").foregroundStyle(.secondary)
+            }
+            Section("Spare-port check") {
+                Button(busy ? "Checking…" : "Test on a Spare Port") { rehearse(p) }.disabled(demo || busy)
+                Text(rehearsalEvidence.isEmpty ? "Optional: verify the bundled service with temporary accounts while Easy stays running." : rehearsalEvidence).foregroundStyle(.secondary)
             }
         }
-    }
-    private func switchingReasons(_ preview: EasyPreview) -> [String] {
-        var reasons = Set(preview.blockers)
-        reasons.formUnion(preview.handoffRequirements ?? [])
-        reasons.formUnion(listener?.reasons ?? [])
-        return reasons.sorted()
     }
     private func rehearse(_ p:EasyPreview) {
         guard !busy else{return};busy=true

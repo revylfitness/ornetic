@@ -52,9 +52,9 @@ public actor GatewaySupervisor {
             guard !vault.isRehearsal, fixture == nil, GatewayPlatform.validInstalledHelper(id:GatewayIdentity.supervisor),
                   let sig=try? GatewayPlatform.signingInfo(binary), sig.id == GatewayIdentity.worker, sig.team == (try? GatewayPlatform.signingInfo().team) else { throw GatewayError.unauthorized }
             let img=try vault.read()
-            if try EasySource.needsHandoff(img) {
-                // Same-port takeover requires a separately verified durable handoff.
-                guard (try? GatewayHandoff(vault).read().phase) == .committed else { throw GatewayError.blocked }
+            let owner = ListenerInspection.inspect(port: img.port)
+            if owner.owner == .easy || owner.owner == .other {
+                throw GatewayError.busy
             }
             p.arguments=["--serve"]
         }
@@ -164,6 +164,18 @@ public actor GatewaySupervisor {
                 let key = vault.exists ? try vault.workerKey() : Data(UUID().uuidString.utf8)
                 let p=try source.preview(key:key)
                 return .init(try snapshot(),preview:p,listener:ListenerInspection.inspect(port:p.port,worker:process?.processIdentifier))
+            case .importEasy:
+                guard !vault.isRehearsal else { throw GatewayError.blocked }
+                let overridePort = r.fields["port"].flatMap(Int.init)
+                if let p = process, p.isRunning { p.terminate(); process = nil; try? writer?.close(); writer = nil }
+                let imported = try EasySource(EasySource.installedRoot).importDirect(into: vault, port: overridePort)
+                try GatewayRescue.keep(GatewayPlatform.executableURL(), in: vault)
+                let owner = ListenerInspection.inspect(port: imported.port)
+                if owner.owner == .easy {
+                    message = "Imported \(imported.accounts.count) accounts on port \(imported.port). Quit EasyCLIProxyAPI, then click Start."
+                } else {
+                    message = "Imported \(imported.accounts.count) accounts on port \(imported.port). Ready to start."
+                }
             case .restore:
                 guard let j = try? GatewayHandoff(vault).read() else { return ControlReply(try snapshot(),message:"No gateway handoff to restore.") }
                 if !vault.isRehearsal {

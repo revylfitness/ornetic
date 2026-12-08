@@ -82,7 +82,7 @@ final class SocketControls:ChannelInboundHandler {
 /// The gateway does not persist a transcript. Native WebSocket turns stay on one
 /// provider connection and one credential; a lost acknowledgement cannot replay.
 enum ResponsesSocket {
-    static let capacity = 2 << 20
+    static let capacity = 16 << 20
     private final class Slot {
         private static let available = DispatchSemaphore(value:12)
         init?() { guard Self.available.wait(timeout:.now()) == .success else {return nil} }
@@ -108,10 +108,9 @@ enum ResponsesSocket {
                 else {try? await denyUpgrade(ch,.unauthorized).get();return nil}
                 guard head.uri == "/v1/responses", !head.headers.contains(name:"origin")
                 else {try? await denyUpgrade(ch,.forbidden).get();return nil}
-                // An HTTP-only native vault or a provisional trial cannot upgrade.
-                // An authenticated client can still select its ordinary HTTP transport.
-                guard let compression=image.responsesSocketCompression, (try? GatewayHandoff(app.vault).ordinary { true }) == true
+                guard (try? GatewayHandoff(app.vault).ordinary { true }) == true
                 else {try? await denyUpgrade(ch,.notFound).get();return nil}
+                let compression = image.responsesSocketCompression ?? false
                 var headers = HTTPHeaders()
                 if compression && offersDeflate(head) {
                     headers.add(name:"sec-websocket-extensions",value:"permessage-deflate; server_no_context_takeover; client_no_context_takeover")
@@ -195,7 +194,7 @@ enum ResponsesSocket {
         var object: [String:JSONValue]
         init(_ data:Data, app:GatewayApplication, key:String, previous:String?, defaultModel:String?) throws {
             image = try app.vault.read()
-            guard try GatewayHandoff(app.vault).ordinary({true}), image.responsesSocketCompression != nil,
+            guard try GatewayHandoff(app.vault).ordinary({true}),
                   let client=image.clients.first(where:{$0.enabled && $0.verifier.accepts(key)}),
                   image.http.maxBodyBytes == 0 || data.count <= image.http.maxBodyBytes,
                   let obj=try JSONValue.parse(data).objectValue, obj["type"] == "response.create",
@@ -213,29 +212,27 @@ enum ResponsesSocket {
     }
     private static func forward(_ turn:Turn, account:GatewayAccount, grant:GatewayGrant, upstream:inout Reader,
                                 provider:Output, client:Output, compressUp:Bool, compressDown:Bool, app:GatewayApplication) async throws -> String {
-        var usage = UsageAttempt(requestID:UUID().uuidString.lowercased())
+        var status = 502
+        var meter = GatewayMeter()
         defer {
-            if Task.isCancelled, usage.status != 200 { usage.status=499 }
-            app.record(turn.image,op:GatewayOperation.responses.rawValue,account:account.id,model:turn.model,status:usage.status,
-                       outcome:usage.status==200 ? "completed":"interrupted",meter:usage.meter,clientID:turn.client.id)
-            if turn.image.usage, let current=try? app.vault.read(), current.usage {
-                app.usageQueue.append(usage.row(account:account,client:turn.client.id,kind:grant.kind,model:turn.model,alias:turn.requested,
-                    op:.responses,stream:true,effort:turn.object["reasoning"]?["effort"]?.stringValue),retention:current.queueLifetime)
-            }
+            if Task.isCancelled, status != 200 { status = 499 }
+            app.record(turn.image,op:GatewayOperation.responses.rawValue,account:account.id,model:turn.model,status:status,
+                       outcome:status==200 ? "completed":"interrupted",meter:meter,clientID:turn.client.id)
         }
         var obj=turn.object
         if grant.kind == .oauth { obj["store"]=false; if obj["instructions"]==nil { obj["instructions"]="" } }
         try Task.checkCancellation()
         try await send(JSONValue.object(obj).canonicalData,to:provider,compress:compressUp,mask:true)
         while let event=try await upstream.next() {
-            if usage.firstByteMs==0 { usage.firstByteMs=usage.elapsed() }
             let parsed=try JSONValue.parse(event)
-            guard let type=parsed["type"]?.stringValue, !["error","response.failed","response.incomplete"].contains(type) else {throw GatewayError.unavailable}
-            if type=="response.completed" || type=="response.done" {
-                guard parsed["response"]?["status"]=="completed", let id=parsed["response"]?["id"]?.stringValue,
-                      !id.isEmpty, id.utf8.count<=256 else { throw GatewayError.unavailable }
-                usage.meter.merge(parsed["response"]?["usage"]); usage.responseModel=parsed["response"]?["model"]?.stringValue
-                try await send(event,to:client,compress:compressDown); usage.status=200; return id
+            guard let type=parsed["type"]?.stringValue, !["error","response.failed"].contains(type) else {
+                try? await send(event, to: client, compress: compressDown)
+                throw GatewayError.unavailable
+            }
+            if type=="response.completed" || type=="response.done" || type=="response.incomplete" {
+                guard let id=parsed["response"]?["id"]?.stringValue, !id.isEmpty, id.utf8.count<=256 else { throw GatewayError.unavailable }
+                meter.merge(parsed["response"]?["usage"])
+                try await send(event,to:client,compress:compressDown); status=200; return id
             }
             try await send(event,to:client,compress:compressDown)
         }
@@ -254,12 +251,12 @@ enum ResponsesSocket {
                 guard let account=await app.pool.next(start.image,operation:.responses,model:start.model,client:start.client,excluding:[]),
                       account.provider == .codex || account.provider == .openai else { throw GatewayError.unsupported }
                 if account.websockets != true {
-                    try await httpConversation(start:start,account:account,key:key,downstream:&downstream,out:out,compressed:compressed,app:app)
+                    try await httpConversation(start:start,account:account,key:key,head:head,downstream:&downstream,out:out,compressed:compressed,app:app)
                     return
                 }
                 guard start.object["generate"] != false else { throw GatewayError.unsupported }
                 let grant=try await app.currentGrant(account.id,trial:nil)
-                let peer=try await UpstreamSocket.connect(account,grant:grant,transport:app.transport)
+                let peer=try await UpstreamSocket.connect(account,grant:grant,clientHead:head,transport:app.transport)
                 try await withTaskCancellationHandler {
                     try await peer.wire.executeThenClose { events,requests in
                         var upstream=Reader(events,deflate:peer.deflate,fromClient:false), turn=start

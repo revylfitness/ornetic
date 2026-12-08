@@ -16,9 +16,6 @@ do {
     } else { throw GatewayError.unauthorized }
     var generation=UUID().uuidString
     if vault.isRehearsal,let j=try GatewayHandoff(vault).existing(),j.phase == .testing,let candidate=j.candidate {generation=candidate}
-    if !vault.isRehearsal,try EasySource.needsHandoff(vault.read()) {
-        guard try GatewayHandoff(vault).read().phase == .committed else {throw GatewayError.blocked}
-    }
     let workerEpoch=generation
     if try GatewayHandoff(vault).existing() != nil {
         Task.detached {
