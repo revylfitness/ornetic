@@ -36,7 +36,7 @@ private func wire(_ port:Int,_ path:String,key:String,body:[String:Any]?=nil) as
     guard (response as? HTTPURLResponse)?.statusCode==200,let obj=try JSONSerialization.jsonObject(with:bytes) as? [String:Any] else {throw GatewayError.unavailable};return obj
 }
 private func check(counts:[Int]) async throws {
-    let me=try GatewayPlatform.signingInfo(),binary=URL(fileURLWithPath:CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("OrneticGateway")
+    let me=try GatewayPlatform.signingInfo(),binary=try GatewayPlatform.executableURL().deletingLastPathComponent().appendingPathComponent("OrneticGateway")
     let peer=try GatewayPlatform.signingInfo(binary)
     // Debug and release are separate signed families. Never mix their helpers;
     // this check only starts a temporary worker, not the installed service.

@@ -43,7 +43,7 @@ if args.count==4,args[0]=="--rehearsal-control" {
     do {
         let v=try GatewayVault.rehearsal(URL(fileURLWithPath:args[1]))
         guard let f=URL(string:args[2]),f.scheme=="http",f.host=="127.0.0.1",let port=f.port,port>1023,port != 8317 else {throw GatewayError.blocked}
-        let binary=URL(fileURLWithPath:CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("OrneticGateway")
+        let binary=try GatewayPlatform.executableURL().deletingLastPathComponent().appendingPathComponent("OrneticGateway")
         let fixture=GatewaySupervisor(vault:v,binary:binary,fixture:f,session:args[3])
         Task.detached {
             await fixture.reconcile()
@@ -55,8 +55,9 @@ if args.count==4,args[0]=="--rehearsal-control" {
         };dispatchMain()
     } catch {exit(2)}
 }
-guard GatewayPlatform.validInstalledHelper(id:GatewayIdentity.supervisor),let sig=try? GatewayPlatform.signingInfo() else { exit(1) }
-let helper = URL(fileURLWithPath:CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("OrneticGateway")
+guard GatewayPlatform.validInstalledHelper(id:GatewayIdentity.supervisor),let sig=try? GatewayPlatform.signingInfo(),
+      let supervisor = try? GatewayPlatform.executableURL() else { exit(1) }
+let helper = supervisor.deletingLastPathComponent().appendingPathComponent("OrneticGateway")
 let service=GatewaySupervisor(vault:.live(),binary:helper)
 private let delegate=Listener(Endpoint(service),team:sig.team)
 let listener=NSXPCListener(machServiceName:GatewayIdentity.mach);listener.delegate=delegate;listener.resume()

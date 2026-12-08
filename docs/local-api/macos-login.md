@@ -1,6 +1,6 @@
 # Real macOS login rehearsal
 
-**Status: not run.** The fixture supervisor tests exercise process death and session policy, but cannot establish what launchd and Keychain do at a real login. Do not perform this rehearsal in the operator’s current session.
+**Status: not yet qualified.** On macOS 26.6.2 the first signed kit (`c239ac7ef3f3`) failed during setup: launchd passed the supervisor a bundle-relative program name and it exited before serving requests. The supervisor now resolves its actual executable path through macOS. The fixture suite exercises that launch form, but only the six console observations below qualify a candidate. Do not perform this rehearsal in the operator’s current session.
 
 The ZIP from `python3 scripts/gateway/package_login_kit.py` contains the signed candidate and this observation procedure. Copy the ZIP and its adjacent `.sha256` file into one folder on the disposable Mac. Verify it with `shasum -a 256 -c Ornetic-login-*.sha256`, then extract it with Archive Utility. Leave the observer, its helper and `candidate.json` together. In Terminal in the disposable user's desktop, check that `python3 --version` works. Run `python3 login_rehearsal.py PHASE --port 18417` from the extracted directory for each observation; no source checkout is required.
 

@@ -20,7 +20,7 @@ public enum GatewayRescue {
         guard sig.id==identity.id,sig.team==identity.team else {throw GatewayError.unauthorized}
     }
     public static func checkLocation(_ vault:GatewayVault) ->Bool {
-        let file=URL(fileURLWithPath:CommandLine.arguments[0]).resolvingSymlinksInPath()
+        guard let file = try? GatewayPlatform.executableURL() else { return false }
         return file.path==location(vault).resolvingSymlinksInPath().path && (try? GatewayPlatform.signingInfo().id)==GatewayIdentity.supervisor
     }
     /// A driver owns driver.lock from before arming through commit. A crashed driver releases it in the kernel.

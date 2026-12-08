@@ -145,7 +145,7 @@ public actor GatewaySupervisor {
                     let other=try EasySource(EasySource.installedRoot).listenerPort();port=other==8318 ? 8319:8318
                 } else {port=8317}
                 _ = try vault.bootstrap(port:port)
-                if !vault.isRehearsal {try GatewayRescue.keep(URL(fileURLWithPath:CommandLine.arguments[0]),in:vault)}
+                if !vault.isRehearsal {try GatewayRescue.keep(GatewayPlatform.executableURL(),in:vault)}
             case .start:
                 _ = try vault.read(); failures=[]; try want(true)
                 do { try spawn() } catch { try want(false); throw error }

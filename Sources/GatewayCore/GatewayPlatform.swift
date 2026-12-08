@@ -26,8 +26,15 @@ public enum GatewayPlatform {
         return (id,team)
     }
     public static func requirement(id: String, team: String) -> String { #"anchor apple generic and identifier "\#(id)" and certificate leaf[subject.OU] = "\#(team)""# }
+    /// A launchd BundleProgram may receive a bundle-relative argv[0], regardless of its working directory.
+    public static func executableURL() throws -> URL {
+        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let length = proc_pidpath(getpid(), &path, UInt32(path.count))
+        guard length > 0 else { throw GatewayError.unauthorized }
+        return URL(fileURLWithFileSystemRepresentation: path, isDirectory: false, relativeTo: nil).resolvingSymlinksInPath()
+    }
     public static func validInstalledHelper(id:String) -> Bool {
-        let binary = URL(fileURLWithPath:CommandLine.arguments[0]).resolvingSymlinksInPath()
+        guard let binary = try? executableURL() else { return false }
         let parent = binary.deletingLastPathComponent(), app = parent.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let path = app.standardizedFileURL.path
         let allowed = [FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Ornetic.app").path,"/Applications/Ornetic.app"]

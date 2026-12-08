@@ -10,7 +10,10 @@ def run():
         directory=pathlib.Path(temp);url="http://127.0.0.1:"+str(stub.server_port)
         subprocess.run([ROOT/".build/debug/GatewayLab","seed",directory],check=True)
         def start(session):
-            return subprocess.Popen([BIN/"OrneticGatewaySupervisor","--rehearsal-control",directory,url,session],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+            # SMAppService executes the installed helper but passes its bundle-relative program name.
+            return subprocess.Popen(["Contents/Library/Helpers/OrneticGatewaySupervisor","--rehearsal-control",directory,url,session],
+                                    executable=BIN/"OrneticGatewaySupervisor",cwd=directory,
+                                    stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
         def call(verb,fields=None,revision=None):
             proc.stdin.write(json.dumps(dict(verb=verb,fields=fields or {},revision=revision)).encode()+b"\n");proc.stdin.flush()
             assert select.select([proc.stdout],[],[],22)[0],"control timeout"
@@ -52,7 +55,7 @@ def run():
             s=call("enableAccount",{"id":a["id"],"enabled":"true"},s["revision"])["snapshot"]
             s=call("removeAccount",{"id":a["id"]},s["revision"])["snapshot"];assert len(s["accounts"])==6
             assert sum(x[0].endswith("/oauth/token") for x in calls)==2
-            print("PASS packaged supervisor protocol: parent death, worker death, rapid-crash stop, explicit stop, session epoch and login preference")
+            print("PASS packaged supervisor protocol: bundle-relative launch name, parent death, worker death, rapid-crash stop, explicit stop, session epoch and login preference")
             print("PASS browser callback, single token exchange and rotation, disable/enable and account removal with fictional providers")
         finally:
             if proc.poll() is None:proc.terminate();proc.wait(6)
