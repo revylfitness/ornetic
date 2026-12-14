@@ -20,6 +20,7 @@ public enum Launcher {
         switch identity.tool {
         case .claude: claudePath(env)
         case .codex: env.codexCommand?.path ?? "codex"
+        case .antigravity: env.antigravityCommand?.path ?? "agy"
         }
     }
 
@@ -64,16 +65,23 @@ public enum Launcher {
 
     // MARK: Shims
 
-    /// `claude-default` / `claude-<slug>`, or `codex-default` / `codex-<name>` (a Codex slug already starts with `codex-`).
+    /// `claude-default` / `claude-<slug>`, `codex-default` / `codex-<name>`, or `agy-default` / `agy-<name>`.
     public static func shimName(_ identity: Identity) -> String {
         switch identity.tool {
         case .claude: return identity.isDefault ? "claude-default" : "claude-\(identity.slug)"
         case .codex: return identity.isDefault ? "codex-default" : (identity.slug.hasPrefix("codex-") ? identity.slug : "codex-\(identity.slug)")
+        case .antigravity: return identity.isDefault ? "agy-default" : "agy-\(identity.slug)"
         }
     }
 
     /// The file-name start of one app's commands.
-    static func shimPrefix(_ tool: Identity.Tool) -> String { tool == .claude ? "claude-" : "codex-" }
+    static func shimPrefix(_ tool: Identity.Tool) -> String {
+        switch tool {
+        case .claude: "claude-"
+        case .codex: "codex-"
+        case .antigravity: "agy-"
+        }
+    }
 
     public static func shimText(_ identity: Identity, env: PDEnvironment) -> String {
         """

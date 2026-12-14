@@ -47,8 +47,9 @@ public enum StatusCommand {
                 add("  \(a.name.padding(toLength: w, withPad: " ", startingAt: 0))  \(a.detail)\(a.note.map { "  (\($0))" } ?? "")\(a.primary == .logIn ? "  [Log In]" : "")")
             }
         }
-        list(Presenter.claudeAccountsHeading(i), accounts.filter { $0.tool != .codex })
+        list(Presenter.claudeAccountsHeading(i), accounts.filter { $0.tool == .claude })
         list(Presenter.codexAccountsHeading, accounts.filter { $0.tool == .codex })
+        list(Presenter.antigravityAccountsHeading, accounts.filter { $0.tool == .antigravity })
         if !servers.isEmpty {
             add("\nServers")
             let sw = max(8, servers.map(\.name.count).max() ?? 0)

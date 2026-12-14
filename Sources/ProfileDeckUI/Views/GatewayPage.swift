@@ -51,7 +51,7 @@ import GatewayCore
         }
         .accessibilityIdentifier("gateway.page")
         .sheet(item:$sheet){ which in
-            GatewayPanel(which:which,state:state,base:state.configured ? address:(easyPort.map{"http://127.0.0.1:"+String($0)} ?? ""),demo:isDemo,profiles:app.accounts.compactMap { a in app.identity(a.id).map { (a.name,$0.dir.path,$0.isCodex) } },send:{r in await run(r)},close:{sheet=nil})
+            GatewayPanel(which:which,state:state,base:state.configured ? address:(easyPort.map{"http://127.0.0.1:"+String($0)} ?? ""),demo:isDemo,profiles:app.accounts.compactMap { a in app.identity(a.id).flatMap { ($0.isClaude || $0.isCodex) ? (a.name,$0.dir.path,$0.isCodex) : nil } },send:{r in await run(r)},close:{sheet=nil})
         }
         .task {
             guard !isDemo else{return}

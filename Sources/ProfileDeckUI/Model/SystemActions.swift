@@ -24,8 +24,8 @@ public final class LiveActions: SystemActions {
         try Launcher.open(i, cwd: folder, env: env, terminalApp: terminal)
     }
     public func logIn(_ i: Identity, env: PDEnvironment, terminal: String) throws {
-        // `claude /login`, or `codex login` for that home. The app never runs these itself or reads their output.
-        try Launcher.open(i, cwd: nil, env: env, terminalApp: terminal, extraArgs: [i.isCodex ? "login" : "/login"])
+        // `claude /login`, `codex login`, or `agy login`. The app never runs these itself or reads their output.
+        try Launcher.open(i, cwd: nil, env: env, terminalApp: terminal, extraArgs: [i.isClaude ? "/login" : "login"])
     }
     public func reveal(_ url: URL) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
     public func chooseFolder(prompt: String) -> URL? {

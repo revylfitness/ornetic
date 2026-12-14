@@ -65,6 +65,8 @@ extension AppModel {
                 // A Codex account whose copy is left alone, or that can't take this version, isn't turned on.
                 if ctx.scan.identity(slug)?.isCodex == true {
                     guard st.config.canJoinList(name), case .success = CodexServer.compared(found.def) else { continue }
+                } else if ctx.scan.identity(slug)?.isAntigravity == true {
+                    guard case .success = AntigravityServer.compared(found.def) else { continue }
                 }
                 if c.profiles[slug] == nil { c.profiles[slug] = Catalog.ProfileSpec() }
                 Deck.include(id, slug: slug, catalog: &c)

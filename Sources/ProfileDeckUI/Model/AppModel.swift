@@ -449,6 +449,7 @@ public final class AppModel {
             do { try actions.logIn(i, env: env, terminal: input?.settings.terminalApp ?? "Terminal") } catch { show(error) }
         case .undo(let id): Task { await undo(id) }
         case .codexSkills(let slug): Task { await addNewCodexSkills(slug) }
+        case .antigravitySkills(let slug): Task { await addNewAntigravitySkills(slug) }
         }
     }
 

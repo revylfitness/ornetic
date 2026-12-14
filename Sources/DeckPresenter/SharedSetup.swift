@@ -22,6 +22,8 @@ public struct SharedFiles: Sendable, Equatable {
     public var difference: [String: [String: String]] = [:]
     /// Codex account → its shared instructions and skills.
     public var codex: [String: CodexShared] = [:]
+    /// Antigravity account → its shared skills.
+    public var antigravity: [String: CodexShared] = [:]
 
     public init(folder: URL) { self.folder = folder }
 
@@ -37,6 +39,9 @@ public struct SharedFiles: Sendable, Equatable {
                let d = difference(i.dir.appendingPathComponent(CodexSkills.instructions), source.appendingPathComponent(CodexSkills.sharedInstructions)) {
                 out.difference[i.slug, default: [:]]["CLAUDE.md"] = d
             }
+        }
+        for i in identities where i.isAntigravity {
+            out.antigravity[i.slug] = CodexShared.readAntigravity(env: env, identity: i)
         }
         // Codex's instructions and skills have their own rules (above).
         let identities = identities.filter(\.isClaude)
@@ -110,6 +115,19 @@ public struct CodexShared: Sendable, Equatable {
         }
         let s = CodexSkills.survey(env, codexHome: identity.dir)
         c.skillsOn = CodexSkills.record(env, slug: identity.slug).on
+        c.sharedCount = s.free.count + s.emptyInTheWay.count + s.blocked.count + s.linked.count + s.alreadyHas.count
+        c.linked = s.linked.count
+        c.missing = s.free.map(\.name)
+        c.emptyInTheWay = s.emptyInTheWay.count
+        c.leftOut = s.blocked.count + s.alreadyHas.count
+        c.folderProblem = s.folderProblem
+        return c
+    }
+
+    public static func readAntigravity(env: PDEnvironment, identity: Identity) -> CodexShared {
+        var c = CodexShared()
+        let s = CodexSkills.survey(env, codexHome: identity.dir, tool: .antigravity)
+        c.skillsOn = CodexSkills.record(env, slug: identity.slug, tool: .antigravity).on
         c.sharedCount = s.free.count + s.emptyInTheWay.count + s.blocked.count + s.linked.count + s.alreadyHas.count
         c.linked = s.linked.count
         c.missing = s.free.map(\.name)

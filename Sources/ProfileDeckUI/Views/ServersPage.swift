@@ -105,14 +105,16 @@ struct ServerPage: View {
                     }
                 }
                 let rows = Presenter.serverAccounts(name: name, id: id, input)
-                let claude = rows.filter { $0.tool != .codex }, codex = rows.filter { $0.tool == .codex }
+                let claude = rows.filter { $0.tool == .claude }
+                let codex = rows.filter { $0.tool == .codex }
+                let antigravity = rows.filter { $0.tool == .antigravity }
                 if !claude.isEmpty {
                     Section {
                         ForEach(claude) { line($0, id: id) }
                     } header: {
                         Text(verbatim: Presenter.claudeAccountsHeading(input))
                     } footer: {
-                        if codex.isEmpty { buttons(id, input) }
+                        if codex.isEmpty && antigravity.isEmpty { buttons(id, input) }
                     }
                 }
                 // Codex's accounts under a heading of their own.
@@ -126,8 +128,17 @@ struct ServerPage: View {
                             if let note = Presenter.codexKeyNote(name: name, id: id, input) {
                                 Footer(note).accessibilityIdentifier("server.codexKeyNote")
                             }
-                            buttons(id, input)
+                            if antigravity.isEmpty { buttons(id, input) }
                         }
+                    }
+                }
+                if !antigravity.isEmpty {
+                    Section {
+                        ForEach(antigravity) { line($0, id: id) }
+                    } header: {
+                        Text(verbatim: Presenter.antigravityAccountsHeading)
+                    } footer: {
+                        buttons(id, input)
                     }
                 }
             }

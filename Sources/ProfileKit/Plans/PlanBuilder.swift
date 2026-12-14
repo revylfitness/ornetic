@@ -47,6 +47,11 @@ public enum PlanBuilder {
                     case .success(let cc): d[name] = DesiredServer(catalogId: s.catalogId, canonical: cc)
                     case .failure(let u): d[name] = .unsupported(s.catalogId, u.reason)
                     }
+                case .success(let c) where tools[slug] == .antigravity:
+                    switch AntigravityServer.compared(c) {
+                    case .success(let cc): d[name] = DesiredServer(catalogId: s.catalogId, canonical: cc)
+                    case .failure(let u): d[name] = .unsupported(s.catalogId, u.reason)
+                    }
                 case .success(let c): d[name] = DesiredServer(catalogId: s.catalogId, canonical: c)
                 case .failure(let e): d[name] = DesiredServer(catalogId: s.catalogId, canonical: nil, problem: e.localizedDescription)
                 }
@@ -75,13 +80,21 @@ public enum PlanBuilder {
         for i in scan.identities {
             guard let st = scan.status(i.slug) else { continue }
             if case .unreadable(let why) = st.config.status {
-                warnings.append(i.isCodex ? "\(i.displayName): Codex's config.toml can't be read (\(why))"
-                                          : "\(i.displayName): .claude.json can't be read (\(why))")
+                let label = i.isClaude ? ".claude.json" : "\(i.tool.appName)'s \(i.tool.configFileName)"
+                warnings.append("\(i.displayName): \(label) can't be read (\(why))")
             }
             if i.isCodex, var d = desired[i.slug] {
                 // What Codex has decides too: its ChatGPT-app servers and forms the app can't change are never compared.
                 for (name, server) in d {
                     if let why = st.config.leftAlone(name) { d[name] = .unsupported(server.catalogId, why) }
+                }
+                desired[i.slug] = d
+            }
+            if i.isAntigravity, var d = desired[i.slug] {
+                // Servers already provided by an enabled Antigravity plugin aren't duplicated into mcp_config.json.
+                let byName = Dictionary(grouping: pluginServers[i.slug] ?? [], by: \.server)
+                for (name, server) in d where st.config.mcpServers[name] == nil {
+                    if let ps = byName[name]?.first { d[name] = .unsupported(server.catalogId, "From \(ps.plugin) plugin") }
                 }
                 desired[i.slug] = d
             }
@@ -101,8 +114,9 @@ public enum PlanBuilder {
         for i in scan.identities where report.managed.contains(i.slug) && (only?.contains(i.slug) ?? true) {
             guard let st = scan.status(i.slug) else { continue }
             guard case .ok = st.config.status else {
-                warnings.append(i.isCodex ? "\(i.displayName) skipped: Codex's config.toml can't be read."
-                                          : "\(i.displayName) skipped: no readable .claude.json (open Claude Code with this profile once first).")
+                warnings.append(i.isClaude
+                    ? "\(i.displayName) skipped: no readable .claude.json (open Claude Code with this profile once first)."
+                    : "\(i.displayName) skipped: \(i.tool.appName)'s \(i.tool.configFileName) can't be read.")
                 continue
             }
             for row in report.rows(for: i.slug) where !row.name.hasPrefix("plugin:") {

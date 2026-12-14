@@ -111,7 +111,7 @@ public enum EnvHelper {
     /// (anything else it sends as written). A server Codex can't have needs nothing there.
     public static func neededKeys(_ def: JSONValue, tool: Identity.Tool) -> [String] {
         switch tool {
-        case .claude:
+        case .claude, .antigravity:
             return Catalog.referencedVariables(in: def).filter { !Catalog.hasDefault($0, in: def) }.sorted()
         case .codex:
             guard case .success(let keys) = CodexServer.fromClaude(def) else { return [] }
@@ -143,7 +143,13 @@ public enum EnvHelper {
     /// zsh/bash text: `export K='v'` lines. A default account also unsets its app's folder variable.
     public static func shellText(_ r: Result, identity: Identity) -> String {
         var lines: [String] = []
-        if identity.isDefault { lines.append(identity.isCodex ? "unset CODEX_HOME" : "unset CLAUDE_CONFIG_DIR") }
+        if identity.isDefault {
+            switch identity.tool {
+            case .claude: lines.append("unset CLAUDE_CONFIG_DIR")
+            case .codex: lines.append("unset CODEX_HOME")
+            case .antigravity: break
+            }
+        }
         for (k, v) in r.exports { lines.append("export \(k)=\(v.shellQuoted)") }
         // A variable already in the shell's environment (e.g. from ~/.zshrc) is fine; warn only when it's absent.
         for m in r.missing {

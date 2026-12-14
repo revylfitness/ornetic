@@ -77,6 +77,7 @@ public struct ClaudeSession: Sendable, Equatable, Identifiable, Codable {
     /// Which identity this session belongs to. The tool must match: a Codex process is never the default Claude.
     public func matches(_ identity: Identity) -> Bool {
         guard identity.tool == tool else { return false }
+        if tool == .antigravity { return identity.isDefault }
         if tool == .codex {
             // CODEX_HOME unset means ~/.codex; set, it is compared by real path (so `CODEX_HOME=~/.codex` is the default too).
             guard let home = codexHome, !home.isEmpty else { return identity.isDefault }
@@ -100,9 +101,9 @@ public struct CodexSessionPaths: Sendable {
     public static let none = CodexSessionPaths(standaloneDir: nil, command: nil)
 }
 
-/// Lists running `claude` and `codex` processes and reads their environment (own-user processes only).
+/// Lists running `claude`, `codex` and `agy` processes and reads their environment (own-user processes only).
 public enum SessionProbe {
-    public static func sessions(versionsDir: URL, claudePath: URL?, codex: CodexSessionPaths = .none) -> [ClaudeSession] {
+    public static func sessions(versionsDir: URL, claudePath: URL?, codex: CodexSessionPaths = .none, antigravityCommand: URL? = nil) -> [ClaudeSession] {
         let pids = allPIDs()
         var candidates: [Int32: (tool: Identity.Tool, args: [String], env: [String: String])] = [:]
         var parents: [Int32: Int32] = [:]
@@ -110,6 +111,7 @@ public enum SessionProbe {
         let claudeReal = claudePath.map { FileOps.realPath($0) }
         let codexDir = codex.standaloneDir.map { FileOps.realPath($0) }
         let codexReal = codex.command.map { FileOps.realPath($0) }
+        let agyReal = antigravityCommand.map { FileOps.realPath($0) }
         for pid in pids where pid > 0 {
             guard let path = executablePath(pid) else { continue }
             let isClaude = path.hasPrefix(versions + "/") || path == claudeReal
@@ -119,6 +121,9 @@ public enum SessionProbe {
             } else if isCodexExecutable(path, standaloneDir: codexDir, command: codexReal) {
                 // `codex app-server` is a service (the ChatGPT app's, or another app's), never a session.
                 if let pa = processArgs(pid), !isAppServer(pa.args) { procArgs = (.codex, pa.args, pa.env) }
+            } else if let agyReal, path == agyReal {
+                // `agy acp` is a background ACP server (T3 Code / IDE), not an interactive CLI session.
+                if let pa = processArgs(pid), !pa.args.dropFirst().contains("acp") { procArgs = (.antigravity, pa.args, pa.env) }
             } else if (path as NSString).lastPathComponent == "node" {
                 if let pa = processArgs(pid), pa.args.dropFirst().first?.contains("claude-code") == true { procArgs = (.claude, pa.args, pa.env) }
             }

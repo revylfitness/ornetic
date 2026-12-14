@@ -77,7 +77,7 @@ extension Presenter {
     public static func accountStatus(_ i: DeckInput, slug: String) -> StatusLine? {
         guard let st = i.scan.status(slug) else { return nil }
         if case .unreadable = st.config.status {
-            let file = i.scan.identity(slug)?.isCodex == true ? "config.toml" : ".claude.json"
+            let file = i.scan.identity(slug)?.tool.configFileName ?? ".claude.json"
             return StatusLine(text: "Its \(file) can't be read, so its servers can't be updated.", button: nil, intent: nil, allGood: false)
         }
         if case .missing = st.config.status {
@@ -96,6 +96,11 @@ extension Presenter {
             let n = c.missing.count
             return StatusLine(text: "\(Copy.count(n, "new shared skill")) \(n == 1 ? "isn't" : "aren't") in Codex yet.",
                               button: "Add", intent: .codexSkills(slug: slug), allGood: false)
+        }
+        if let a = i.shared.antigravity[slug], a.skillsOn, a.folderProblem == nil, !a.missing.isEmpty {
+            let n = a.missing.count
+            return StatusLine(text: "\(Copy.count(n, "new shared skill")) \(n == 1 ? "isn't" : "aren't") in Antigravity yet.",
+                              button: "Add", intent: .antigravitySkills(slug: slug), allGood: false)
         }
         return nil
     }

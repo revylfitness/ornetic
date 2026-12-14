@@ -1,14 +1,30 @@
 import Foundation
 
-/// One account: a Claude Code identity (a `.claude.json` plus a folder) or a Codex home (a `config.toml` plus a folder).
+/// One account: a Claude Code identity (`.claude.json` plus a folder), a Codex home (`config.toml` plus a folder),
+/// or an Antigravity config (`mcp_config.json` plus `~/.gemini/config`).
 /// The default Claude identity is "CLAUDE_CONFIG_DIR unset": `~/.claude.json` + `~/.claude/`.
 /// The default Codex home is "CODEX_HOME unset": `~/.codex`.
+/// The default Antigravity config is `~/.gemini/config`.
 public struct Identity: Hashable, Sendable, Identifiable, Codable {
     /// Which app an account belongs to. It always comes from the registry, never from the slug.
     public enum Tool: String, Codable, Sendable, Hashable, CaseIterable {
-        case claude, codex
-        /// "Claude" or "Codex", for sentences.
-        public var appName: String { self == .claude ? "Claude" : "Codex" }
+        case claude, codex, antigravity
+        /// "Claude", "Codex" or "Antigravity", for sentences.
+        public var appName: String {
+            switch self {
+            case .claude: "Claude"
+            case .codex: "Codex"
+            case .antigravity: "Antigravity"
+            }
+        }
+        /// The file name holding this app's user MCP servers.
+        public var configFileName: String {
+            switch self {
+            case .claude: ".claude.json"
+            case .codex: "config.toml"
+            case .antigravity: "mcp_config.json"
+            }
+        }
     }
 
     public var slug: String
@@ -23,6 +39,7 @@ public struct Identity: Hashable, Sendable, Identifiable, Codable {
     public var id: String { slug }
     public var isClaude: Bool { tool == .claude }
     public var isCodex: Bool { tool == .codex }
+    public var isAntigravity: Bool { tool == .antigravity }
     /// The default Claude identity (`~/.claude.json`).
     public var isClaudeDefault: Bool { isDefault && tool == .claude }
 
@@ -47,11 +64,12 @@ public struct Identity: Hashable, Sendable, Identifiable, Codable {
         tool = try c.decodeIfPresent(Tool.self, forKey: .tool) ?? .claude
     }
 
-    /// The file holding this account's servers: `.claude.json`, or Codex's `config.toml`.
+    /// The file holding this account's servers: `.claude.json`, Codex's `config.toml`, or Antigravity's `mcp_config.json`.
     public func configFile(home: URL) -> URL {
         switch tool {
         case .claude: isDefault ? home.appendingPathComponent(".claude.json") : dir.appendingPathComponent(".claude.json")
         case .codex: dir.appendingPathComponent("config.toml")
+        case .antigravity: dir.appendingPathComponent("mcp_config.json")
         }
     }
 
@@ -67,6 +85,7 @@ public struct Identity: Hashable, Sendable, Identifiable, Codable {
         case .claude:
             isDefault ? "Claude Code-credentials" : "Claude Code-credentials-" + String(Hashing.sha256Hex(dir.path).prefix(8))
         case .codex: "Codex Auth"
+        case .antigravity: "Antigravity Safe Storage"
         }
     }
 
@@ -74,7 +93,7 @@ public struct Identity: Hashable, Sendable, Identifiable, Codable {
     /// digits of the sha256 of the home's real path). Only ever used to check that the item exists.
     public var keychainAccount: String? {
         switch tool {
-        case .claude: nil
+        case .claude, .antigravity: nil
         case .codex: "cli|" + String(Hashing.sha256Hex(FileOps.realPath(dir)).prefix(16))
         }
     }
@@ -90,12 +109,13 @@ public struct Identity: Hashable, Sendable, Identifiable, Codable {
 }
 
 public enum Slug {
-    /// Slugs no other folder may take: the default Claude identity, the default Codex home, and the default
-    /// Codex home's command name (`codex-default`), so no `~/.codex_default` can share its command.
-    public static let reserved: Set<String> = ["default", "codex", "codex-default"]
+    /// Slugs no other folder may take: the default Claude identity, the default Codex home (and `codex-default`),
+    /// and the default Antigravity home (and `agy-default`).
+    public static let reserved: Set<String> = ["default", "codex", "codex-default", "antigravity", "agy-default"]
 
     /// Slug for an account folder. Claude: default → "default", explicit ~/.claude → "claude-explicit".
     /// Codex: default → "codex", `~/.codex_work` → "codex-work".
+    /// Antigravity: default → "antigravity", custom folder → "antigravity-<name>".
     public static func make(forFolder dir: URL, home: URL, isDefault: Bool, tool: Identity.Tool = .claude) -> String {
         switch tool {
         case .claude:
@@ -106,6 +126,10 @@ public enum Slug {
             if isDefault { return "codex" }
             let base = sanitize(stripped(dir.lastPathComponent, prefixes: [".codex_", ".codex-"]))
             return base.hasPrefix("codex-") ? base : "codex-" + base
+        case .antigravity:
+            if isDefault { return "antigravity" }
+            let base = sanitize(stripped(dir.lastPathComponent, prefixes: [".antigravity_", ".antigravity-", ".gemini_", ".gemini-"]))
+            return base.hasPrefix("antigravity-") ? base : "antigravity-" + base
         }
     }
 

@@ -18,6 +18,9 @@ public struct PDEnvironment: Sendable, Equatable {
     /// Codex's machine-wide settings (`/etc/codex/config.toml`), read before a write to spot a clash. The demo points
     /// it inside its own folder.
     public var codexSystemConfig = URL(fileURLWithPath: "/etc/codex/config.toml")
+    /// Antigravity's command-line build (`agy`) and desktop app, once found. Nil in the demo and in tests.
+    public var antigravityCommand: URL?
+    public var antigravityApp: URL?
 
     public init(home: URL, appSupport: URL? = nil, claudePath: URL? = nil, childPATH: String? = nil) {
         self.home = home.standardizedFileURL
@@ -51,6 +54,9 @@ public struct PDEnvironment: Sendable, Equatable {
         env.codexCommand = codex.command
         env.codexService = codex.service
         env.chatGPTApp = codex.chatGPTApp
+        let agy = AntigravityLocator.locate(home: home, path: env.childPATH)
+        env.antigravityCommand = agy.command
+        env.antigravityApp = agy.app
         return env
     }
 
@@ -127,9 +133,14 @@ public struct PDEnvironment: Sendable, Equatable {
     /// The default Codex home, `~/.codex`.
     public var defaultCodexHome: URL { home.appendingPathComponent(".codex") }
 
-    /// Whether every Codex path is either unset or inside `root` (the demo and tests).
+    // MARK: Antigravity paths
+
+    /// The default Antigravity global configuration folder, `~/.gemini/config`.
+    public var defaultAntigravityHome: URL { home.appendingPathComponent(".gemini/config") }
+
+    /// Whether every external tool path is either unset or inside `root` (the demo and tests).
     public func codexPathsAreInside(_ root: String) -> Bool {
-        [codexCommand, codexService, chatGPTApp, codexSystemConfig].allSatisfy { u in
+        [codexCommand, codexService, chatGPTApp, codexSystemConfig, antigravityCommand, antigravityApp].allSatisfy { u in
             guard let u else { return true }
             return u.resolvingSymlinksInPath().path.hasPrefix(root)
         }
@@ -160,6 +171,30 @@ public enum CodexLocator {
         let apps = ["/Applications/ChatGPT.app", home.appendingPathComponent("Applications/ChatGPT.app").path]
         let app = apps.first { FileOps.isDirectory(URL(fileURLWithPath: $0)) }.map { URL(fileURLWithPath: $0) }
         return Found(command: command, service: service, chatGPTApp: app)
+    }
+}
+
+/// Finds Antigravity's command-line build (`agy`) and desktop app.
+public enum AntigravityLocator {
+    public struct Found: Sendable, Equatable {
+        public var command: URL?
+        public var app: URL?
+    }
+
+    public static func locate(home: URL, path: String) -> Found {
+        let fm = FileManager.default
+        var command: URL?
+        var tried = Set<String>()
+        let candidates = path.split(separator: ":").map { URL(fileURLWithPath: String($0)).appendingPathComponent("agy").path }
+            + [home.appendingPathComponent(".local/bin/agy").path, "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
+        for c in candidates where tried.insert(c).inserted {
+            if fm.isExecutableFile(atPath: c) && !FileOps.isDirectory(URL(fileURLWithPath: c)) {
+                command = URL(fileURLWithPath: c); break
+            }
+        }
+        let apps = ["/Applications/Antigravity.app", home.appendingPathComponent("Applications/Antigravity.app").path]
+        let app = apps.first { FileOps.isDirectory(URL(fileURLWithPath: $0)) }.map { URL(fileURLWithPath: $0) }
+        return Found(command: command, app: app)
     }
 }
 

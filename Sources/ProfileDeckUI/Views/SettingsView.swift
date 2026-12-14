@@ -77,11 +77,11 @@ struct GeneralSettings: View {
         do {
             if on {
                 let done = try Launcher.installShims(identities, env: model.env, tool: tool)
-                if tool == .claude { s.shimsInstalled = true } else { s.codexCommands = true }
+                if tool == .claude { s.shimsInstalled = true } else if tool == .codex { s.codexCommands = true }
                 message = "Added \(Copy.count(done.count, "command")) to \(model.env.localBin.tilde(model.env.home))."
             } else {
                 let gone = Launcher.removeShims(env: model.env, tool: tool)
-                if tool == .claude { s.shimsInstalled = false } else { s.codexCommands = false }
+                if tool == .claude { s.shimsInstalled = false } else if tool == .codex { s.codexCommands = false }
                 message = "Removed \(Copy.count(gone.count, "command"))."
             }
         } catch { message = Copy.scrub(error.localizedDescription) }

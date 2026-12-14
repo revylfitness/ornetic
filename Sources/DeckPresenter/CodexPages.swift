@@ -7,26 +7,47 @@ extension Presenter {
     /// A Codex account is shown.
     public static func hasCodex(_ i: DeckInput) -> Bool { i.visible.contains(where: \.isCodex) }
 
+    /// An Antigravity account is shown.
+    public static func hasAntigravity(_ i: DeckInput) -> Bool { i.visible.contains(where: \.isAntigravity) }
+
+    /// More than just Claude accounts are shown (Codex and/or Antigravity).
+    public static func hasOtherTools(_ i: DeckInput) -> Bool { hasCodex(i) || hasAntigravity(i) }
+
     /// Codex is on this Mac (an account, its command or its service): New Account offers the choice only then.
     public static func codexAvailable(_ i: DeckInput) -> Bool {
         i.scan.identities.contains(where: \.isCodex) || i.env.codexCommand != nil || i.env.codexService != nil
     }
 
-    /// "Claude" or "Codex", for "Open …", "Opens … in" and "Needs a login in …".
-    public static func appName(_ tool: Identity.Tool) -> String { tool == .codex ? "Codex" : "Claude" }
+    /// "Claude", "Codex" or "Antigravity", for "Open …", "Opens … in" and "Needs a login in …".
+    public static func appName(_ tool: Identity.Tool) -> String { tool.appName }
 
-    /// The heading over Claude's accounts on a page. With a Codex account shown, both groups are named after
-    /// their app ("Claude Code", then "Codex"); without one there is nothing to tell apart, so it stays "Accounts".
-    public static func claudeAccountsHeading(_ i: DeckInput) -> String { hasCodex(i) ? "Claude Code" : "Accounts" }
+    /// The heading over Claude's accounts on a page. With Codex or Antigravity shown, each group is named after
+    /// its app ("Claude Code", "Codex", "Antigravity"); without another app there is nothing to tell apart, so it stays "Accounts".
+    public static func claudeAccountsHeading(_ i: DeckInput) -> String { hasOtherTools(i) ? "Claude Code" : "Accounts" }
 
     /// The heading over Codex's accounts on a page.
     public static let codexAccountsHeading = "Codex"
+
+    /// The heading over Antigravity's accounts on a page.
+    public static let antigravityAccountsHeading = "Antigravity"
+
+    /// "Claude", "Claude or Codex", "Claude or Antigravity", or "Claude, Codex or Antigravity".
+    static func appChoices(_ i: DeckInput) -> String {
+        var names = ["Claude"]
+        if hasCodex(i) { names.append("Codex") }
+        if hasAntigravity(i) { names.append("Antigravity") }
+        switch names.count {
+        case 1: return names[0]
+        case 2: return "\(names[0]) or \(names[1])"
+        default: return "\(names[0]), \(names[1]) or \(names[2])"
+        }
+    }
 
     // MARK: MCP Servers
 
     /// Under "Found in Your Accounts".
     public static func foundFooter(_ i: DeckInput) -> String {
-        "These were added in \(hasCodex(i) ? "Claude or Codex" : "Claude"). Open one to add it to every account."
+        "These were added in \(appChoices(i)). Open one to add it to every account."
     }
 
     /// Under a found server's accounts. A server no other account could take (the ChatGPT app's, or one Claude
@@ -38,7 +59,7 @@ extension Presenter {
             return "Only \(i.called(has)) \(has.count == 1 ? "has" : "have") this server. It stays as it is there."
         }
         if found.has.count == i.visible.count {
-            return "Every account has this server, each added in \(hasCodex(i) ? "its own app" : "Claude"). Keep it here and new accounts get it too."
+            return "Every account has this server, each added in \(hasOtherTools(i) ? "its own app" : "Claude"). Keep it here and new accounts get it too."
         }
         if found.differs.isEmpty { return "Only some accounts have this server." }
         let n = found.differs.count
@@ -57,19 +78,32 @@ extension Presenter {
     /// Under "All Accounts" in the Add Server sheet.
     public static func allAccountsNote(_ i: DeckInput) -> String? {
         let codex = i.keptInStep.filter { i.identity($0)?.isCodex == true }
-        guard !codex.isEmpty else { return nil }
-        return i.env.chatGPTApp != nil && codex.contains("codex") ? "All Accounts includes Codex, which the ChatGPT app also uses."
-            : "All Accounts includes Codex."
+        let agy = i.keptInStep.filter { i.identity($0)?.isAntigravity == true }
+        switch (codex.isEmpty, agy.isEmpty) {
+        case (true, true): return nil
+        case (false, true):
+            return i.env.chatGPTApp != nil && codex.contains("codex") ? "All Accounts includes Codex, which the ChatGPT app also uses."
+                : "All Accounts includes Codex."
+        case (true, false):
+            return "All Accounts includes Antigravity."
+        case (false, false):
+            return i.env.chatGPTApp != nil && codex.contains("codex")
+                ? "All Accounts includes Codex (which the ChatGPT app also uses) and Antigravity."
+                : "All Accounts includes Codex and Antigravity."
+        }
     }
 
     /// What the New Account sheet says a new account starts with.
     public static func newAccountText(tool: Identity.Tool, useShared: Bool) -> String {
         guard useShared else { return "Starts with nothing shared. Turn things on from each page later, then log in separately." }
-        return tool == .codex ? "Includes shared servers, instructions and skills. Log in separately after adding the account."
-            : "Includes shared servers, settings, instructions, skills, agents and commands. Log in separately after adding the account."
+        switch tool {
+        case .codex: return "Includes shared servers, instructions and skills. Log in separately after adding the account."
+        case .antigravity: return "Includes shared servers and skills. Log in separately after adding the account."
+        case .claude: return "Includes shared servers, settings, instructions, skills, agents and commands. Log in separately after adding the account."
+        }
     }
 
-    // MARK: A Codex account's page
+    // MARK: A Codex or Antigravity account's page
 
     /// The lines under a Codex account's Shared Setup: who else reads its file, and what projects can add.
     public static func codexAccountNotes(slug: String, _ i: DeckInput) -> [String] {
@@ -82,11 +116,21 @@ extension Presenter {
         return out
     }
 
-    /// The Servers switch on a Codex account's page: keep its servers in step with the shared list.
+    /// The lines under an Antigravity account's Shared Setup.
+    public static func antigravityAccountNotes(slug: String, _ i: DeckInput) -> [String] {
+        guard let a = i.identity(slug), a.isAntigravity else { return [] }
+        return [
+            "Changes to shared servers update mcp_config.json for Antigravity.",
+            "Plugins installed in Antigravity can also provide their own servers.",
+        ]
+    }
+
+    /// The Servers switch on a Codex or Antigravity account's page: keep its servers in step with the shared list.
     public static func keepInStepSwitch(slug: String, _ i: DeckInput) -> AccountSwitch {
         guard i.catalog != nil else { return AccountSwitch(.none("Turn on servers from the MCP Servers page first")) }
         if let st = i.scan.status(slug), case .unreadable = st.config.status {
-            return AccountSwitch(.none("Its config.toml can't be read"))
+            let file = i.identity(slug)?.tool.configFileName ?? "config.toml"
+            return AccountSwitch(.none("Its \(file) can't be read"))
         }
         let on = i.catalog?.profiles[slug] != nil
         return AccountSwitch(.toggle(on, on ? "Gets shared servers. Its own stay as they are." : "Keeps only its own servers", false))

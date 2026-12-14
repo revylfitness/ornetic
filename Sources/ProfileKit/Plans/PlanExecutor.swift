@@ -41,12 +41,14 @@ public final class PlanExecutor: @unchecked Sendable {
     /// How Codex's own builds check a server table before it's written. Tests use a recording fake.
     public var codexCheck: CodexChecking
 
-    /// The backend that reads and writes this account's servers: `.claude.json` through Claude, or Codex's `config.toml`.
+    /// The backend that reads and writes this account's servers: `.claude.json` through Claude, Codex's `config.toml`,
+    /// or Antigravity's `mcp_config.json`.
     func backend(for identity: Identity) -> ConfigBackend {
         if let b = makeBackend?(identity) { return b }
         switch identity.tool {
         case .claude: return ClaudeBackend(env: env, runner: runner, identity: identity)
         case .codex: return CodexBackend(env: env, check: codexCheck, identity: identity)
+        case .antigravity: return AntigravityBackend(env: env, identity: identity)
         }
     }
 
@@ -329,17 +331,17 @@ public final class PlanExecutor: @unchecked Sendable {
             case .linkList, .unlinkList:
                 let items = op.linkItems ?? []
                 let on = op.argument == "on"
-                let prior = CodexSkills.record(env, slug: identity.slug).on ? "on" : "off"
+                let prior = CodexSkills.record(env, slug: identity.slug, tool: identity.tool).on ? "on" : "off"
                 // Until it's done, Undo would take back everything it might have changed; the done line narrows
                 // that to what it actually changed.
                 var planned = PlanOp(kind: op.kind == .linkList ? .unlinkList : .linkList, identitySlug: identity.slug, name: op.name, argument: prior)
                 planned.linkItems = items
                 try intent(planned, args: op.argument ?? "")
-                let out = CodexSkills.run(op.kind, items: items, on: on, env: env, slug: identity.slug, codexHome: identity.dir, entry: entryId)
+                let out = CodexSkills.run(op.kind, items: items, on: on, env: env, slug: identity.slug, codexHome: identity.dir, entry: entryId, tool: identity.tool)
                 var back = planned
                 back.linkItems = out.changed
                 doneInverse = back
-                note = op.kind == .linkList ? CodexSkills.addedNote(added: out.changed.count, leftAlone: out.leftAlone)
+                note = op.kind == .linkList ? CodexSkills.addedNote(added: out.changed.count, leftAlone: out.leftAlone, tool: identity.tool)
                     : CodexSkills.removedNote(removed: out.changed.count, leftAlone: out.leftAlone)
                 if let why = out.stopped { note = [note, "Stopped part way: \(why)"].compactMap { $0 }.joined(separator: " ") }
 
@@ -348,7 +350,7 @@ public final class PlanExecutor: @unchecked Sendable {
                 throw PDError.refused(Self.pluginRefusal)
             }
             try finish(.done)
-            if op.kind == .linkList || op.kind == .unlinkList { CodexSkills.clearSteps(env, slug: identity.slug, entry: entryId) }
+            if op.kind == .linkList || op.kind == .unlinkList { CodexSkills.clearSteps(env, slug: identity.slug, entry: entryId, tool: identity.tool) }
             if op.kind.isMCP { return backend.takeNote() }
             return note.flatMap { $0.isEmpty ? nil : $0 }
         } catch let e as RecordFailure {
@@ -359,11 +361,11 @@ public final class PlanExecutor: @unchecked Sendable {
         }
     }
 
-    /// Codex accounts take server changes, their `AGENTS.md` link to the shared `CLAUDE.md`, and shared skills;
-    /// nothing else. Shared skills lists are for Codex only.
+    /// Codex accounts take server changes, their `AGENTS.md` link to the shared `CLAUDE.md`, and shared skills.
+    /// Antigravity accounts take server changes and shared skills. Shared skills lists are for Codex and Antigravity only.
     static func checkAllowed(_ op: PlanOp, _ identity: Identity) throws {
-        let refused = PDError.refused("Codex accounts take only server changes, the shared instructions and shared skills.")
         if identity.isCodex {
+            let refused = PDError.refused("Codex accounts take only server changes, the shared instructions and shared skills.")
             switch op.kind {
             case .mcpAdd, .mcpRemove, .mcpReplace, .track, .untrack, .linkList, .unlinkList: return
             case .link:
@@ -372,8 +374,14 @@ public final class PlanExecutor: @unchecked Sendable {
                 guard op.name == CodexSkills.instructions else { throw refused }
             default: throw refused
             }
+        } else if identity.isAntigravity {
+            let refused = PDError.refused("Antigravity accounts take only server changes and shared skills.")
+            switch op.kind {
+            case .mcpAdd, .mcpRemove, .mcpReplace, .track, .untrack, .linkList, .unlinkList: return
+            default: throw refused
+            }
         } else if op.kind == .linkList || op.kind == .unlinkList {
-            throw PDError.refused("Only Codex accounts take shared skills one by one.")
+            throw PDError.refused("Only Codex and Antigravity accounts take shared skills one by one.")
         }
     }
 
@@ -395,17 +403,17 @@ public final class PlanExecutor: @unchecked Sendable {
         var notes: [String] = []
         for e in journal.unfinished() {
             guard let identity = identities[e.identitySlug] else { continue }
-            if (e.kind == .linkList || e.kind == .unlinkList) && identity.isCodex {
+            if (e.kind == .linkList || e.kind == .unlinkList) && (identity.isCodex || identity.isAntigravity) {
                 // Work out what it did from its steps and the folder, so Undo takes back exactly that.
                 let planned = e.inverse
                 let changed = CodexSkills.recover(e.kind, items: planned?.linkItems ?? [], on: e.argsMasked == "on", env: env,
-                                                  slug: identity.slug, codexHome: identity.dir, entry: e.id)
+                                                  slug: identity.slug, codexHome: identity.dir, entry: e.id, tool: identity.tool)
                 var back = planned ?? PlanOp(kind: e.kind == .linkList ? .unlinkList : .linkList, identitySlug: identity.slug, name: e.name)
                 back.linkItems = changed
                 try? journal.append(JournalEntry(id: e.id, ts: Date(), planId: e.planId, opId: e.opId, identitySlug: e.identitySlug, kind: e.kind,
                                                  name: e.name, argsMasked: "", inverse: back, status: .done, preSha256: nil, postSha256: nil,
                                                  error: nil))
-                CodexSkills.clearSteps(env, slug: identity.slug, entry: e.id)
+                CodexSkills.clearSteps(env, slug: identity.slug, entry: e.id, tool: identity.tool)
                 notes.append("\(e.kind.verb) \(identity.displayName) was interrupted. What it changed was worked out again and can be undone.")
                 continue
             }

@@ -30,7 +30,7 @@ public enum Findings {
             guard let st = scan.status(i.slug) else { continue }
             let name = i.displayName
             // The file holding this account's servers, and the app that writes it.
-            let file = i.isCodex ? "config.toml" : ".claude.json", app = i.isCodex ? "Codex" : "Claude Code"
+            let file = i.tool.configFileName, app = i.isClaude ? "Claude Code" : i.tool.appName
             switch st.config.status {
             case .missing:
                 out.append(Finding(kind: .neverOpened, identitySlug: i.slug, severity: .notice, title: "Never opened",
@@ -50,6 +50,11 @@ public enum Findings {
                 if st.loginNeed != .notNeeded && !st.keychainItem && !st.loginFile, case .ok = st.config.status {
                     out.append(Finding(kind: .notLoggedIn, identitySlug: i.slug, severity: .notice, title: "Not logged in",
                                        detail: "No saved Codex login found for \(name). Use Log In to log in."))
+                }
+            } else if i.isAntigravity {
+                if !st.keychainItem && !st.loginFile, case .ok = st.config.status {
+                    out.append(Finding(kind: .notLoggedIn, identitySlug: i.slug, severity: .notice, title: "Not logged in",
+                                       detail: "No saved Antigravity login found for \(name). Use Log In to log in."))
                 }
             } else if !st.keychainItem && st.config.account == nil && !st.settings.usesAPIKey, case .ok = st.config.status {
                 out.append(Finding(kind: .notLoggedIn, identitySlug: i.slug, severity: .notice, title: "Not logged in",
@@ -183,7 +188,7 @@ public enum ProfileManager {
         let peers = i.isClaude ? scan.groups.folderPeers(of: i).filter { $0 != i.slug } : []
         let st = scan.status(i.slug)
         return RemovalPlan(folder: (i.isDefault || !peers.isEmpty) ? nil : i.dir, keychainService: i.keychainService,
-                           keychainItemExists: st?.keychainItem ?? false,
+                           keychainItemExists: i.isAntigravity ? false : (st?.keychainItem ?? false),
                            runningSessions: st?.sessions.count ?? 0, sharesFolderWith: peers,
                            keychainAccount: i.keychainAccount, loginInFolder: i.isCodex && (st?.loginFile ?? false), tool: i.tool)
     }
@@ -191,7 +196,11 @@ public enum ProfileManager {
     /// The refusal while sessions use the account.
     public static func quitFirst(_ plan: RemovalPlan) -> String {
         let n = plan.runningSessions
-        let what = plan.tool == .codex ? "Codex session" : "Claude Code session"
+        let what: String = switch plan.tool {
+        case .claude: "Claude Code session"
+        case .codex: "Codex session"
+        case .antigravity: "Antigravity session"
+        }
         return "Quit the \(n) \(what)\(n == 1 ? "" : "s") open in it first."
     }
 

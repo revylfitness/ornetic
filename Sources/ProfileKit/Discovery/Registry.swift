@@ -92,10 +92,18 @@ public enum ProfileScanner {
         FileOps.exists(u.appendingPathComponent("config.toml")) || CodexLoginFile.exists(home: u)
     }
 
-    /// Which kind a folder the user picked is, from what's inside it. A folder with neither kind's files is Claude.
+    /// Whether a folder holds Antigravity's global config (`mcp_config.json` or `config.json`).
+    public static func looksLikeAntigravityHome(_ u: URL) -> Bool {
+        FileOps.exists(u.appendingPathComponent("mcp_config.json"))
+            || (FileOps.exists(u.appendingPathComponent("config.json")) && FileOps.isDirectory(u.appendingPathComponent("plugins")))
+    }
+
+    /// Which kind a folder the user picked is, from what's inside it. A folder with none of those files is Claude.
     public static func kind(ofFolder u: URL) -> Identity.Tool {
         if FileOps.exists(u.appendingPathComponent(".claude.json")) || FileOps.exists(u.appendingPathComponent("settings.json")) { return .claude }
-        return looksLikeCodexHome(u) ? .codex : .claude
+        if looksLikeCodexHome(u) { return .codex }
+        if looksLikeAntigravityHome(u) { return .antigravity }
+        return .claude
     }
 
     /// Discover identities and update the registry (assigning slugs to new ones). Returns visible + hidden identities.
@@ -135,8 +143,20 @@ public enum ProfileScanner {
             seenCodex.insert(f.path)
             add(path: f.path, dir: f, isDefault: false, tool: .codex)
         }
+        if FileOps.isDirectory(env.defaultAntigravityHome) {
+            add(path: nil, dir: env.defaultAntigravityHome, isDefault: true, tool: .antigravity)
+        }
+        var seenAntigravity = Set<String>()
+        if FileOps.isDirectory(env.defaultAntigravityHome) {
+            seenAntigravity.insert(env.defaultAntigravityHome.path)
+        }
         for e in registry.entries where e.manual {
-            guard let p = e.path, !(e.tool == .claude ? seen : seenCodex).contains(p) else { continue }
+            let bucket: Set<String> = switch e.tool {
+            case .claude: seen
+            case .codex: seenCodex
+            case .antigravity: seenAntigravity
+            }
+            guard let p = e.path, !bucket.contains(p) else { continue }
             let u = URL(fileURLWithPath: p)
             if FileOps.isDirectory(u) { add(path: p, dir: u, isDefault: false, tool: e.tool) }
         }
@@ -145,12 +165,22 @@ public enum ProfileScanner {
     }
 
     public static func defaultDisplayName(dir: URL, home: URL, isDefault: Bool, tool: Identity.Tool = .claude) -> String {
-        if isDefault { return tool == .claude ? "Default" : "Codex" }
+        if isDefault {
+            switch tool {
+            case .claude: return "Default"
+            case .codex: return "Codex"
+            case .antigravity: return "Antigravity"
+            }
+        }
         if tool == .claude, dir.standardizedFileURL.path == home.appendingPathComponent(".claude").standardizedFileURL.path { return "~/.claude (explicit)" }
         // ~/.claude_work or ~/.claude-work (~/.codex_work for Codex) -> "work"; anything else shows its path.
         if dir.deletingLastPathComponent().standardizedFileURL.path == home.standardizedFileURL.path {
             let n = dir.lastPathComponent
-            let prefixes = tool == .claude ? [".claude_", ".claude-"] : [".codex_", ".codex-"]
+            let prefixes: [String] = switch tool {
+            case .claude: [".claude_", ".claude-"]
+            case .codex: [".codex_", ".codex-"]
+            case .antigravity: [".antigravity_", ".antigravity-", ".gemini_", ".gemini-"]
+            }
             for p in prefixes where n.hasPrefix(p) && n.count > p.count { return String(n.dropFirst(p.count)) }
         }
         return dir.tildePath(home: home)

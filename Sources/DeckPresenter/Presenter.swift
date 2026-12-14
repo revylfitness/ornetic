@@ -20,16 +20,18 @@ public struct DeckInput: Sendable, Equatable {
     public var knownAccounts: Set<String>?
     /// Plugin sync: what's listed, what's installed where, and past runs.
     public var codexPlugins: CodexPluginReport = .init()
+    public var antigravityPlugins: [String: [AntigravityPluginInfo]] = [:]
     public var plugins: PluginSyncSnapshot
 
     public init(env: PDEnvironment, scan: MachineScan, catalog: Catalog?, report: DriftReport?, settings: AppSettings,
                 plans: [ChangePlan] = [], journal: [JournalEntry] = [], secrets: Set<String> = [], pluginServers: [String: [PluginServer]] = [:],
-                shared: SharedFiles? = nil, knownAccounts: Set<String>? = nil, plugins: PluginSyncSnapshot = .empty, codexPlugins: CodexPluginReport = .init()) {
+                shared: SharedFiles? = nil, knownAccounts: Set<String>? = nil, plugins: PluginSyncSnapshot = .empty, codexPlugins: CodexPluginReport = .init(),
+                antigravityPlugins: [String: [AntigravityPluginInfo]] = [:]) {
         self.env = env; self.scan = scan; self.catalog = catalog; self.report = report; self.settings = settings
         self.plans = plans; self.journal = journal; self.secrets = secrets; self.pluginServers = pluginServers
         self.shared = shared ?? SharedFiles(folder: env.defaultFolder)
         self.knownAccounts = knownAccounts
-        self.plugins = plugins; self.codexPlugins = codexPlugins
+        self.plugins = plugins; self.codexPlugins = codexPlugins; self.antigravityPlugins = antigravityPlugins
     }
 
     /// Reads the machine. `catalogOverride` computes the report for a server list that isn't saved yet.
@@ -39,7 +41,16 @@ public struct DeckInput: Sendable, Equatable {
         let catalog = catalogOverride ?? Catalog.load(env)
         let secrets = Set(store.list().map { r in r.identitySlug.map { "\($0)/\(r.name)" } ?? r.name })
         var plugins: [String: [PluginServer]] = [:]
-        for i in scan.identities { plugins[i.slug] = PluginInventory.read(identity: i).pluginServers }
+        var agyPlugins: [String: [AntigravityPluginInfo]] = [:]
+        for i in scan.identities {
+            if i.isAntigravity {
+                let r = AntigravityPlugins.read(folder: i.dir)
+                plugins[i.slug] = r.pluginServers
+                agyPlugins[i.slug] = r.plugins
+            } else {
+                plugins[i.slug] = PluginInventory.read(identity: i).pluginServers
+            }
+        }
         let report = catalog.map { report(env: env, scan: scan, catalog: $0, runner: runner, secrets: secrets, plugins: plugins) }
         let journal = Journal(url: env.journalFile).entries()
         let orgManaged = scan.identities.contains { scan.status($0.slug)?.settings.orgManaged == true }
@@ -48,7 +59,8 @@ public struct DeckInput: Sendable, Equatable {
                          journal: journal, secrets: secrets, pluginServers: plugins,
                          shared: SharedFiles.read(env: env, identities: scan.identities),
                          knownAccounts: KnownAccounts.load(env),
-                         plugins: PluginSyncSnapshot.build(env: env, runner: runner, orgManaged: orgManaged, now: Date()), codexPlugins: CodexPluginReport.read(env))
+                         plugins: PluginSyncSnapshot.build(env: env, runner: runner, orgManaged: orgManaged, now: Date()),
+                         codexPlugins: CodexPluginReport.read(env), antigravityPlugins: agyPlugins)
     }
 
     /// Newest first. The history file is append-only, so its order breaks ties between changes made in the same second.
@@ -115,6 +127,8 @@ public enum Intent: Equatable, Sendable {
     case undo(planId: String)
     /// Add the shared skills a Codex account doesn't have yet.
     case codexSkills(slug: String)
+    /// Add the shared skills an Antigravity account doesn't have yet.
+    case antigravitySkills(slug: String)
 }
 
 public struct StatusLine: Equatable, Sendable {

@@ -478,16 +478,22 @@ public enum UITest {
             h.check(m.place == .item(.page(page)), "\(page.rawValue) didn't open")
             h.checkWords(h.mainRoot, "\(page.rawValue) page")
             let rows = Presenter.folderAccounts(page.items[0], input)
-            // Claude's accounts first; Codex's only on Skills and Instructions, in their own section.
-            let claude = m.accounts.filter { $0.tool != .codex }
+            // Claude's accounts first; Codex's on Skills and Instructions, Antigravity's on Skills.
+            let claude = m.accounts.filter { $0.tool == .claude }
             h.check(rows.map(\.id) == claude.map(\.id), "\(page.rawValue) lists \(rows.map(\.id)), not Claude's accounts")
             let codex = Presenter.codexFolderAccounts(page.items[0], input)
+            let agy = Presenter.antigravityFolderAccounts(page.items[0], input)
             h.check(codex.isEmpty || page == .skills || page == .instructions, "\(page.rawValue) lists Codex's \(codex.map(\.id))")
+            h.check(agy.isEmpty || page == .skills, "\(page.rawValue) lists Antigravity's \(agy.map(\.id))")
             for row in m.accounts where row.tool == .codex && !codex.contains(where: { $0.id == row.id }) {
                 h.check(h.node("share.switch.\(row.id)") == nil, "\(page.rawValue) has a switch for Codex's \(row.id)")
             }
-            for row in rows + codex { checkSwitch(h, row.state, "share.switch.\(row.id)", "\(page.rawValue) for \(row.id)") }
+            for row in m.accounts where row.tool == .antigravity && !agy.contains(where: { $0.id == row.id }) {
+                h.check(h.node("share.switch.\(row.id)") == nil, "\(page.rawValue) has a switch for Antigravity's \(row.id)")
+            }
+            for row in rows + codex + agy { checkSwitch(h, row.state, "share.switch.\(row.id)", "\(page.rawValue) for \(row.id)") }
             h.check((h.node("share.codexFooter") != nil) == (page == .skills && !codex.isEmpty), "\(page.rawValue)'s Codex footer is shown wrongly")
+            h.check((h.node("share.antigravityFooter") != nil) == (page == .skills && !agy.isEmpty), "\(page.rawValue)'s Antigravity footer is shown wrongly")
             let before = h.actions.log.count
             h.press("share.reveal")
             h.check(h.actions.log.dropFirst(before).contains { $0.hasPrefix("reveal ") }, "Show in Finder on \(page.rawValue) did nothing")
@@ -513,6 +519,19 @@ public enum UITest {
                 }
                 let notes = h.node("account.codexNotes")?.all().flatMap(\.texts).joined(separator: " ") ?? ""
                 for note in Presenter.codexAccountNotes(slug: row.id, input) {
+                    h.check(notes.contains(note), "\(row.id)'s page doesn't say “\(note)”")
+                }
+            } else if row.tool == .antigravity {
+                checkSwitch(h, Presenter.keepInStepSwitch(slug: row.id, input), "account.share.servers", "\(row.id)'s servers")
+                for page in SetupPage.sharing {
+                    if let a = Presenter.antigravityFolderAccounts(page.items[0], input).first(where: { $0.id == row.id }) {
+                        checkSwitch(h, a.state, "account.share.\(page.rawValue)", "\(row.id)'s \(page.rawValue)")
+                    } else {
+                        h.check(h.node("account.share.\(page.rawValue)") == nil, "Antigravity's \(row.id) has a \(page.rawValue) switch")
+                    }
+                }
+                let notes = h.node("account.antigravityNotes")?.all().flatMap(\.texts).joined(separator: " ") ?? ""
+                for note in Presenter.antigravityAccountNotes(slug: row.id, input) {
                     h.check(notes.contains(note), "\(row.id)'s page doesn't say “\(note)”")
                 }
             } else {
@@ -628,7 +647,7 @@ public enum UITest {
         let texts = Set(h.mainRoot.all().flatMap(\.texts))
         let heading = Presenter.claudeAccountsHeading(input)
         h.check(texts.contains(heading), "\(what): no “\(heading)” heading")
-        let other = Presenter.hasCodex(input) ? "Accounts" : "Claude Code"
+        let other = Presenter.hasOtherTools(input) ? "Accounts" : "Claude Code"
         h.check(!texts.contains(other), "\(what) still has the heading “\(other)”")
     }
 
@@ -638,7 +657,7 @@ public enum UITest {
         guard let input = m.input else { return }
         let rows = Presenter.serverAccounts(name: item.name, id: item.serverId, input)
         h.check(rows.map(\.id) == m.accounts.map(\.id), "\(item.name) lists \(rows.map(\.id)), not the accounts shown")
-        if rows.contains(where: { $0.tool != .codex }) { checkAccountHeading(h, input, item.name) }
+        if rows.contains(where: { $0.tool == .claude }) { checkAccountHeading(h, input, item.name) }
         for row in rows { checkSwitch(h, row.state, "server.switch.\(row.id)", "\(item.name) on \(row.id)") }
         if let id = item.serverId {
             h.check(h.node("server.remove") != nil && h.node("server.edit") != nil, "\(item.name): no Remove Server… or Edit…")

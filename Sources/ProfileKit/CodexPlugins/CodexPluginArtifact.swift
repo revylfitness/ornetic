@@ -128,6 +128,16 @@ struct CPArtifact: Sendable {
 extension PluginInventory {
     /// No remote/cache-only badge. Read the bounded registered artifact, reject conflicting declarations.
     public static func read(identity: Identity) -> PluginInventory {
+        if identity.isAntigravity {
+            let report = AntigravityPlugins.read(folder: identity.dir)
+            let serversByPlugin = Dictionary(grouping: report.pluginServers, by: \.plugin)
+            let installed = report.plugins.map { p in
+                let mcp = Dictionary(uniqueKeysWithValues: (serversByPlugin[p.name] ?? []).map { ($0.server, $0.definition) })
+                return Installed(id: p.id, version: p.version, installPath: identity.dir.appendingPathComponent("plugins/\(p.id)").path,
+                                 enabled: p.enabled, mcpServers: mcp)
+            }
+            return .init(installed: installed, marketplaces: [], enabledButMissing: [])
+        }
         guard identity.isCodex else { return read(folder: identity.dir) }
         var installed = [Installed]()
         if let home = try? CPFiles.canonical(identity.dir), let conf = try? CPConfig(home) {

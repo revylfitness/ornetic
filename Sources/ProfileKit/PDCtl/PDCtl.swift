@@ -408,19 +408,19 @@ public struct PDCtl {
     func shims(_ args: [String]) throws -> Int32 {
         var reg = Registry.load(env)
         let ids = ProfileScanner.scan(env, registry: &reg)
-        let tool: Identity.Tool = args.contains("--codex") ? .codex : .claude
+        let tool: Identity.Tool = args.contains("--codex") ? .codex : (args.contains("--antigravity") ? .antigravity : .claude)
         switch positional(args).first {
         case "install":
             let done = try Launcher.installShims(ids, env: env, tool: tool)
             var s = AppSettings.load(env)
-            if tool == .claude { s.shimsInstalled = true } else { s.codexCommands = true }
+            if tool == .claude { s.shimsInstalled = true } else if tool == .codex { s.codexCommands = true }
             try s.save(env)
             out(done.map { $0.replacingOccurrences(of: env.home.path, with: "~") }.joined(separator: "\n"))
             for i in ids where i.tool == tool && Launcher.shimState(i, env: env) == .foreign { out("Skipped \(Launcher.shimName(i)): a different file already has that name.") }
         case "remove":
             let r = Launcher.removeShims(env: env, tool: tool)
             var s = AppSettings.load(env)
-            if tool == .claude { s.shimsInstalled = false } else { s.codexCommands = false }
+            if tool == .claude { s.shimsInstalled = false } else if tool == .codex { s.codexCommands = false }
             try s.save(env)
             out(r.isEmpty ? "No shims." : "Removed:\n" + r.joined(separator: "\n"))
         default:

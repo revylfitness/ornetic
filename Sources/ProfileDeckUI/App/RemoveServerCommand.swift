@@ -26,11 +26,12 @@ public enum RemoveServerCommand {
         return 2
     }
 
-    /// An account as the command names it: a Codex account says so, unless its name already does.
+    /// An account as the command names it: a Codex or Antigravity account says so, unless its name already does.
     static func accountName(_ slug: String, _ input: DeckInput?) -> String {
         let n = input?.name(slug) ?? slug
-        guard input?.scan.identity(slug)?.isCodex == true, n != "Codex" else { return n }
-        return "\(n) (Codex)"
+        guard let tool = input?.scan.identity(slug)?.tool, tool != .claude else { return n }
+        let app = tool.appName
+        return n == app ? n : "\(n) (\(app))"
     }
 
     static func run(_ args: [String], model: AppModel, out: (String) -> Void, err: (String) -> Void) async -> Int32 {

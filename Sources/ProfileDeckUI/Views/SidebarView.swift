@@ -24,16 +24,24 @@ struct SidebarView: View {
                             if page == .servers, case .server = model.place { model.go(.item(.page(.servers))) }
                         })
                 }
-                // No heading, as in Settings: the gap is what separates the accounts from the pages, and Claude's
-                // accounts from Codex's.
-                let claude = model.accounts.filter { $0.tool != .codex }, codex = model.accounts.filter { $0.tool == .codex }
+                // No heading, as in Settings: the gap is what separates the accounts from the pages, and each app's
+                // accounts from the next.
+                let claude = model.accounts.filter { $0.tool == .claude }
+                let codex = model.accounts.filter { $0.tool == .codex }
+                let antigravity = model.accounts.filter { $0.tool == .antigravity }
                 Section {
                     ForEach(claude) { accountRow($0) }
-                    if codex.isEmpty { addAccount }
+                    if codex.isEmpty && antigravity.isEmpty { addAccount }
                 }
                 if !codex.isEmpty {
                     Section {
                         ForEach(codex) { accountRow($0) }
+                        if antigravity.isEmpty { addAccount }
+                    }
+                }
+                if !antigravity.isEmpty {
+                    Section {
+                        ForEach(antigravity) { accountRow($0) }
                         addAccount
                     }
                 }

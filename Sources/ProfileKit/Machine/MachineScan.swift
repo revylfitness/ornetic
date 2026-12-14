@@ -42,6 +42,9 @@ public struct ProfileStatus: Sendable, Equatable, Identifiable {
             if keychainItem || loginFile { return .loggedIn }
             return loginNeed == .notNeeded ? .notNeeded : .notLoggedIn
         }
+        if identity.isAntigravity {
+            return (keychainItem || loginFile) ? .loggedIn : .notLoggedIn
+        }
         if settings.usesAPIKey { return .apiViaSettings }
         if keychainItem { return settings.orgManaged ? .orgManaged : .subscription }
         return .notLoggedIn
@@ -63,7 +66,7 @@ public struct Probes: Sendable {
     public static func live(_ env: PDEnvironment) -> Probes {
         let codex = CodexSessionPaths(standaloneDir: env.defaultCodexHome.appendingPathComponent("packages/standalone"), command: env.codexCommand)
         return Probes(keychainItemExists: { KeychainProbe.itemExists(service: $0, account: $1) },
-                      sessions: { SessionProbe.sessions(versionsDir: env.claudeVersionsDir, claudePath: env.claudePath, codex: codex) })
+                      sessions: { SessionProbe.sessions(versionsDir: env.claudeVersionsDir, claudePath: env.claudePath, codex: codex, antigravityCommand: env.antigravityCommand) })
     }
 
     public static let none = Probes(keychainItemExists: { _, _ in false }, sessions: { [] })
@@ -94,6 +97,10 @@ public struct MachineScan: Sendable, Equatable {
                 let cfg = CodexBackend(env: env, check: NoCodexCheck(), identity: i).read()
                 statuses[i.slug] = ProfileStatus(identity: i, config: cfg, settings: .none, keychainItem: keychain, sessions: mine,
                                                  loginFile: CodexLoginFile.exists(home: i.dir), loginNeed: CodexLoginNeed.read(home: i.dir))
+            case .antigravity:
+                let cfg = AntigravityBackend(env: env, identity: i).read()
+                statuses[i.slug] = ProfileStatus(identity: i, config: cfg, settings: .none, keychainItem: keychain, sessions: mine,
+                                                 loginFile: AntigravityLogin.exists(home: env.home, dir: i.dir, isDefault: i.isDefault))
             }
         }
         return MachineScan(identities: identities, statuses: statuses, groups: Groups(identities: identities), sessions: sessions, scannedAt: Date())
@@ -109,7 +116,7 @@ public struct MachineScan: Sendable, Equatable {
         var out: [String: String] = [:]
         for i in identities {
             guard let s = statuses[i.slug] else { continue }
-            if case .ok = s.config.status {} else { out[i.slug] = i.isCodex ? "no readable config.toml" : "no readable .claude.json"; continue }
+            if case .ok = s.config.status {} else { out[i.slug] = "no readable \(i.tool.configFileName)"; continue }
             if s.config.mcpServers.isEmpty { out[i.slug] = "has no MCP servers" }
         }
         return out

@@ -60,20 +60,26 @@ public enum CodexSkills {
 
     // MARK: Places
 
-    public static func dir(_ env: PDEnvironment) -> URL { env.appSupport.appendingPathComponent("codex-skills") }
-    public static func recordFile(_ env: PDEnvironment, slug: String) -> URL { dir(env).appendingPathComponent("\(slug).json") }
-    static func stepsFile(_ env: PDEnvironment, slug: String) -> URL { dir(env).appendingPathComponent("\(slug).steps.jsonl") }
+    public static func dir(_ env: PDEnvironment, tool: Identity.Tool = .codex) -> URL {
+        env.appSupport.appendingPathComponent(tool == .antigravity ? "antigravity-skills" : "codex-skills")
+    }
+    public static func recordFile(_ env: PDEnvironment, slug: String, tool: Identity.Tool = .codex) -> URL {
+        dir(env, tool: tool).appendingPathComponent("\(slug).json")
+    }
+    static func stepsFile(_ env: PDEnvironment, slug: String, tool: Identity.Tool = .codex) -> URL {
+        dir(env, tool: tool).appendingPathComponent("\(slug).steps.jsonl")
+    }
 
     public static func skillsFolder(codexHome: URL) -> URL { codexHome.appendingPathComponent("skills") }
     public static func sharedFolder(_ env: PDEnvironment) -> URL { LinkConfig.load(env).source.appendingPathComponent("skills") }
 
-    public static func record(_ env: PDEnvironment, slug: String) -> Record {
-        (try? FileOps.readJSON(Record.self, from: recordFile(env, slug: slug))) ?? Record()
+    public static func record(_ env: PDEnvironment, slug: String, tool: Identity.Tool = .codex) -> Record {
+        (try? FileOps.readJSON(Record.self, from: recordFile(env, slug: slug, tool: tool))) ?? Record()
     }
 
-    static func save(_ r: Record, _ env: PDEnvironment, slug: String) throws {
-        try FileOps.ensureDirectory(dir(env))
-        try FileOps.writeJSON(r, to: recordFile(env, slug: slug))
+    static func save(_ r: Record, _ env: PDEnvironment, slug: String, tool: Identity.Tool = .codex) throws {
+        try FileOps.ensureDirectory(dir(env, tool: tool))
+        try FileOps.writeJSON(r, to: recordFile(env, slug: slug, tool: tool))
     }
 
     // MARK: Reading
@@ -96,9 +102,8 @@ public enum CodexSkills {
         return out
     }
 
-    /// The names of the skills Codex already has: its own in `$CODEX_HOME/skills` (not counting the links that
-    /// point into the shared skills folder), the ones in `skills/.system`, and the ones in `~/.agents/skills`.
-    public static func codexNames(_ env: PDEnvironment, codexHome: URL) -> Set<String> {
+    /// The names of the skills Codex or Antigravity already has (not counting links pointing into the shared skills folder).
+    public static func codexNames(_ env: PDEnvironment, codexHome: URL, tool: Identity.Tool = .codex) -> Set<String> {
         let shared = sharedFolder(env).standardizedFileURL.path
         var out = Set<String>()
         func scan(_ folder: URL, skippingShared: Bool) {
@@ -112,21 +117,26 @@ public enum CodexSkills {
         }
         let own = skillsFolder(codexHome: codexHome)
         scan(own, skippingShared: true)
-        scan(own.appendingPathComponent(".system"), skippingShared: false)
-        scan(env.home.appendingPathComponent(".agents/skills"), skippingShared: false)
+        if tool == .antigravity {
+            out.formUnion(AntigravityPlugins.pluginSkillNames(folder: codexHome))
+        } else {
+            scan(own.appendingPathComponent(".system"), skippingShared: false)
+            scan(env.home.appendingPathComponent(".agents/skills"), skippingShared: false)
+        }
         return out
     }
 
-    /// Where each shared skill stands in this Codex home. Reads only.
-    public static func survey(_ env: PDEnvironment, codexHome: URL) -> Survey {
+    /// Where each shared skill stands in this Codex or Antigravity home. Reads only.
+    public static func survey(_ env: PDEnvironment, codexHome: URL, tool: Identity.Tool = .codex) -> Survey {
         var s = Survey()
+        let app = tool.appName
         let folder = skillsFolder(codexHome: codexHome)
         if FileOps.isSymlink(folder) {
-            s.folderProblem = "Codex's skills folder is a link to another folder, so shared skills aren't added to it."
+            s.folderProblem = "\(app)'s skills folder is a link to another folder, so shared skills aren't added to it."
         } else if FileOps.entryExists(folder) && !FileOps.isDirectory(folder) {
-            s.folderProblem = "Codex's skills folder isn't a folder, so shared skills can't be added to it."
+            s.folderProblem = "\(app)'s skills folder isn't a folder, so shared skills can't be added to it."
         }
-        let has = codexNames(env, codexHome: codexHome)
+        let has = codexNames(env, codexHome: codexHome, tool: tool)
         for skill in shared(env) {
             let p = folder.appendingPathComponent(skill.folder)
             if FileOps.isSymlink(p) && FileOps.readLink(p) == skill.path { s.linked.append(skill); continue }
@@ -207,14 +217,14 @@ public enum CodexSkills {
         }
     }
 
-    static func steps(_ env: PDEnvironment, slug: String, entry: String) -> [Step] {
-        guard let data = try? Data(contentsOf: stepsFile(env, slug: slug)) else { return [] }
+    static func steps(_ env: PDEnvironment, slug: String, entry: String, tool: Identity.Tool = .codex) -> [Step] {
+        guard let data = try? Data(contentsOf: stepsFile(env, slug: slug, tool: tool)) else { return [] }
         return data.split(separator: 0x0A).compactMap { try? JSONDecoder().decode(Step.self, from: Data($0)) }.filter { $0.entry == entry }
     }
 
     /// Drops one finished change's steps (call only after its done line is in the history).
-    public static func clearSteps(_ env: PDEnvironment, slug: String, entry: String) {
-        let url = stepsFile(env, slug: slug)
+    public static func clearSteps(_ env: PDEnvironment, slug: String, entry: String, tool: Identity.Tool = .codex) {
+        let url = stepsFile(env, slug: slug, tool: tool)
         guard let data = try? Data(contentsOf: url) else { return }
         let dec = JSONDecoder()
         let keep = data.split(separator: 0x0A).filter { (try? dec.decode(Step.self, from: Data($0)))?.entry != entry }
@@ -315,10 +325,10 @@ public enum CodexSkills {
 
     /// Runs a link list change for one account and keeps the record in step. `on` is what the change turns the
     /// switch to. Returns the outcome; `outcome.changed` is what Undo needs.
-    static func run(_ kind: OpKind, items: [LinkListItem], on: Bool, env: PDEnvironment, slug: String, codexHome: URL, entry: String) -> Outcome {
-        let log = StepLog(url: stepsFile(env, slug: slug), entry: entry)
+    static func run(_ kind: OpKind, items: [LinkListItem], on: Bool, env: PDEnvironment, slug: String, codexHome: URL, entry: String, tool: Identity.Tool = .codex) -> Outcome {
+        let log = StepLog(url: stepsFile(env, slug: slug, tool: tool), entry: entry)
         let out = kind == .linkList ? link(items, codexHome: codexHome, log: log) : unlink(items, codexHome: codexHome, log: log)
-        var r = record(env, slug: slug)
+        var r = record(env, slug: slug, tool: tool)
         if kind == .linkList {
             let names = Set(out.changed.map(\.name))
             r.links = r.links.filter { !names.contains($0.name) } + out.changed
@@ -326,7 +336,7 @@ public enum CodexSkills {
             r.links = r.links.filter { !gone(items, codexHome: codexHome).contains($0.name) }
         }
         r.on = on
-        try? save(r, env, slug: slug)
+        try? save(r, env, slug: slug, tool: tool)
         return out
     }
 
@@ -344,10 +354,10 @@ public enum CodexSkills {
     /// actually did, finishes putting back any empty folder it took away and didn't link (adding) or that a removed
     /// link had replaced (removing), and fixes the record.
     /// Returns what was made (adding) or removed (removing), as the opposite change needs it.
-    static func recover(_ kind: OpKind, items: [LinkListItem], on: Bool, env: PDEnvironment, slug: String, codexHome: URL, entry: String) -> [LinkListItem] {
+    static func recover(_ kind: OpKind, items: [LinkListItem], on: Bool, env: PDEnvironment, slug: String, codexHome: URL, entry: String, tool: Identity.Tool = .codex) -> [LinkListItem] {
         let folder = skillsFolder(codexHome: codexHome)
-        let log = StepLog(url: stepsFile(env, slug: slug), entry: entry)
-        let all = steps(env, slug: slug, entry: entry)
+        let log = StepLog(url: stepsFile(env, slug: slug, tool: tool), entry: entry)
+        let all = steps(env, slug: slug, entry: entry, tool: tool)
         var names: [String] = []
         for s in all where !names.contains(s.name) { names.append(s.name) }
         var changed: [LinkListItem] = []
@@ -376,7 +386,7 @@ public enum CodexSkills {
                 changed.append(LinkListItem(name: name, source: source, replacedEmptyFolderMode: kept))
             }
         }
-        var r = record(env, slug: slug)
+        var r = record(env, slug: slug, tool: tool)
         if kind == .linkList {
             let made = Set(changed.map(\.name))
             r.links = r.links.filter { !made.contains($0.name) } + changed
@@ -384,22 +394,24 @@ public enum CodexSkills {
             r.links = r.links.filter { !gone(items, codexHome: codexHome).contains($0.name) }
         }
         r.on = on
-        try? save(r, env, slug: slug)
+        try? save(r, env, slug: slug, tool: tool)
         return changed
     }
 
     // MARK: Words
 
     /// What to say after shared skills were added.
-    public static func addedNote(added: Int, leftAlone: Int) -> String {
+    public static func addedNote(added: Int, leftAlone: Int, tool: Identity.Tool = .codex) -> String {
         var parts: [String] = []
         if added > 0 {
             parts.append("Added \(added) shared skill\(added == 1 ? "" : "s").")
         }
         if leftAlone > 0 {
-            parts.append("\(leftAlone) \(leftAlone == 1 ? "wasn't" : "weren't") added because Codex's skills folder already has something with the same name.")
+            parts.append("\(leftAlone) \(leftAlone == 1 ? "wasn't" : "weren't") added because \(tool.appName)'s skills folder already has something with the same name.")
         }
-        if added > 0 { parts.append(reloadNote) }
+        if added > 0 {
+            parts.append(tool == .antigravity ? "New Antigravity sessions use them." : reloadNote)
+        }
         return parts.joined(separator: " ")
     }
 

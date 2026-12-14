@@ -51,13 +51,17 @@ enum MenuBuilder {
                 add(r.name, key: .row(r.id), subtitle: r.subtitle, image: monogram(r.name, dim: r.loggedOut), tip: r.tooltip)
             }
         }
-        if !m.claudeRows.isEmpty || m.codexRows.isEmpty {
+        if !m.claudeRows.isEmpty || (m.codexRows.isEmpty && m.antigravityRows.isEmpty) {
             out.append(.sectionHeader(title: m.claudeHeading))
             rows(m.claudeRows)
         }
         if !m.codexRows.isEmpty {
             out.append(.sectionHeader(title: m.codexHeading))
             rows(m.codexRows)
+        }
+        if !m.antigravityRows.isEmpty {
+            out.append(.sectionHeader(title: m.antigravityHeading))
+            rows(m.antigravityRows)
         }
         separator()
 

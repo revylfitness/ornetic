@@ -364,9 +364,11 @@ public enum Deck {
         return out
     }
 
-    /// Claude's accounts before Codex's, otherwise in the given order.
+    /// Claude's accounts first, then Codex's, then Antigravity's, otherwise in the given order.
     public static func claudeFirst<T>(_ items: [T], by tool: (T) -> Identity.Tool) -> [T] {
-        items.filter { tool($0) == .claude } + items.filter { tool($0) != .claude }
+        items.filter { tool($0) == .claude }
+            + items.filter { tool($0) == .codex }
+            + items.filter { tool($0) == .antigravity }
     }
 
     public static func claudeFirst(_ slugs: [String], _ scan: MachineScan) -> [String] {

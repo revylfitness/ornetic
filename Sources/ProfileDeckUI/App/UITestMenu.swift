@@ -123,12 +123,13 @@ extension UITest {
 
         // Accounts, under their headings, each with its grey picture.
         var want: [String] = []
-        if !m.claudeRows.isEmpty || m.codexRows.isEmpty { want.append(m.claudeHeading) }
+        if !m.claudeRows.isEmpty || (m.codexRows.isEmpty && m.antigravityRows.isEmpty) { want.append(m.claudeHeading) }
         if !m.codexRows.isEmpty { want.append(m.codexHeading) }
+        if !m.antigravityRows.isEmpty { want.append(m.antigravityHeading) }
         h.check(items.filter(\.isSectionHeader).map(\.title) == want, "\(where_): account headings are \(items.filter(\.isSectionHeader).map(\.title))")
         let rows = keyed.filter { if case .row = $0.key { true } else { false } }
-        h.check(rows.map(\.title) == (m.claudeRows + m.codexRows).map(\.name), "\(where_): account rows are \(rows.map(\.title))")
-        for r in m.claudeRows + m.codexRows {
+        h.check(rows.map(\.title) == (m.claudeRows + m.codexRows + m.antigravityRows).map(\.name), "\(where_): account rows are \(rows.map(\.title))")
+        for r in m.claudeRows + m.codexRows + m.antigravityRows {
             let i = item(.row(r.id))
             h.check(i?.subtitle == r.subtitle && i?.toolTip == r.tooltip && i?.image?.size == NSSize(width: 22, height: 22) && i?.isEnabled == true,
                     "\(where_): \(r.name)'s row is wrong")

@@ -28,6 +28,14 @@ struct AccountPage: View {
                         }
                     }
                 }
+                if i.isAntigravity, let plugins = input.antigravityPlugins[slug], !plugins.isEmpty {
+                    Section("Plugins") {
+                        ForEach(plugins) { p in
+                            LabeledContent(p.displayName) { Text(verbatim: p.detail).foregroundStyle(.secondary) }
+                                .accessibilityIdentifier("account.antigravityPlugins.\(p.id)")
+                        }
+                    }
+                }
                 if let s = Presenter.accountStatus(input, slug: slug) {
                     Section { StatusRow(status: s) }
                 }
@@ -60,7 +68,7 @@ struct AccountPage: View {
                         }
                     }
                 }
-                if i.isClaude { sharing(input) } else { codexSharing(input) }
+                if i.isClaude { sharing(input) } else if i.isCodex { codexSharing(input) } else { antigravitySharing(input) }
                 if i.isClaude { plugins(input.plugins) }
                 details
                 if !i.isDefault && !LinkInspector.isSource(folder: i.dir, source: input.shared.folder) {
@@ -166,6 +174,33 @@ struct AccountPage: View {
         }
     }
 
+    /// An Antigravity account's Shared Setup: its mcp_config.json and shared skills.
+    @ViewBuilder func antigravitySharing(_ input: DeckInput) -> some View {
+        let state = Presenter.keepInStepSwitch(slug: slug, input)
+        Section {
+            SwitchLine(state: state, title: SetupPage.servers.title, key: AppModel.switchKey(item: "servers", slug: slug),
+                       id: "account.share.servers",
+                       flip: { on in Task { await model.keepServersInStep(slug, on: on) } }) {
+                RowLabel(name: SetupPage.servers.title, caption: state.caption) { Tile(SetupPage.servers, size: 24) }
+            }
+            if let row = Presenter.antigravityFolderAccounts("skills", input).first(where: { $0.id == slug }) {
+                SwitchLine(state: row.state, title: SetupPage.skills.title, key: AppModel.switchKey(item: "skills", slug: slug),
+                           id: "account.share.skills",
+                           flip: { on in Task { await model.flipShared("skills", slug: slug, on: on) } }) {
+                    RowLabel(name: SetupPage.skills.title, caption: row.state.caption, detail: row.state.detail) { Tile(SetupPage.skills, size: 24) }
+                }
+            }
+        } header: {
+            Text("Shared Setup")
+        } footer: {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Presenter.antigravityAccountNotes(slug: slug, input), id: \.self) { Footer($0) }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("account.antigravityNotes")
+        }
+    }
+
     // MARK: Plugins
 
     /// Shown once after Add Account when this account's settings list plugins.
@@ -223,7 +258,7 @@ struct AccountPage: View {
                                     HStack(spacing: 4) {
                                         if status?.config.needsAuth.contains(c) == true {
                                             Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
-                                                .help(identity?.isCodex == true ? "Needs a login in Codex" : "Needs login in Claude (/mcp)")
+                                                .help(identity?.isClaude == true ? "Needs login in Claude (/mcp)" : "Needs a login in \(identity?.tool.appName ?? "Codex")")
                                         }
                                         Text(c)
                                     }

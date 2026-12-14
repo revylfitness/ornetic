@@ -137,9 +137,11 @@ public struct MenuBarModel: Equatable, Sendable {
     public var claudeHeading: String
     public var claudeRows: [MenuRow]
     public var codexRows: [MenuRow]
+    public var antigravityRows: [MenuRow] = []
     public var fixesEnabled: Bool
 
     public var codexHeading: String { Presenter.codexAccountsHeading }
+    public var antigravityHeading: String { Presenter.antigravityAccountsHeading }
     /// The icon's dot: at least one problem, and nothing else.
     public var dot: Bool { !allProblems.isEmpty }
     /// What VoiceOver reads for the icon.
@@ -153,9 +155,10 @@ public struct MenuBarModel: Equatable, Sendable {
     /// Every string the menu can show, for the banned-word check.
     public var allText: [String] {
         var out = [result?.title, result?.subtitle, undo?.title, undo?.subtitle, busyLine, more, allClear, claudeHeading, codexHeading,
+                   antigravityRows.isEmpty ? nil : antigravityHeading,
                    Self.openTitle, Self.settingsTitle, Self.quitTitle].compactMap { $0 }
         for p in allProblems { out += [p.heading] + [p.subtitle].compactMap { $0 } + p.buttons.map(\.title) }
-        for r in claudeRows + codexRows { out += [r.name] + [r.subtitle, r.tooltip].compactMap { $0 } }
+        for r in claudeRows + codexRows + antigravityRows { out += [r.name] + [r.subtitle, r.tooltip].compactMap { $0 } }
         return out
     }
 }
@@ -205,7 +208,8 @@ extension Presenter {
         let rows = menuRows(i)
         return MenuBarModel(result: state.result, undo: state.undo, busyLine: busy, problems: shown, allProblems: all, more: more,
                             allClear: all.isEmpty ? allClearLine(i) : nil, claudeHeading: claudeAccountsHeading(i),
-                            claudeRows: rows.filter { $0.tool != .codex }, codexRows: rows.filter { $0.tool == .codex },
+                            claudeRows: rows.filter { $0.tool == .claude }, codexRows: rows.filter { $0.tool == .codex },
+                            antigravityRows: rows.filter { $0.tool == .antigravity },
                             fixesEnabled: state.busy == .idle)
     }
 
@@ -319,8 +323,9 @@ extension Presenter {
         return i.visible.compactMap { id in
             guard !known.contains(id.slug), c.profiles[id.slug] == nil, !i.settings.keptSeparate.contains(id.slug),
                   !(id.isCodex && id.isDefault && !i.settings.codexAdded),
+                  !(id.isAntigravity && id.isDefault),
                   let st = i.scan.status(id.slug), case .ok = st.config.status else { return nil }
-            let use: MenuAction = id.isCodex ? .show(.account(id.slug)) : .useShared(slug: id.slug)
+            let use: MenuAction = id.isClaude ? .useShared(slug: id.slug) : .show(.account(id.slug))
             return MenuProblem(id: "new/\(id.slug)", kind: .newAccount,
                                heading: "\(i.called(id.slug, first: true)) doesn't use the shared servers", subtitle: nil,
                                buttons: [MenuButton("Use Shared Servers", use), MenuButton("Keep Separate", .keepSeparate(slug: id.slug))],
@@ -383,7 +388,7 @@ extension Presenter {
     static func unreadableProblems(_ i: DeckInput) -> [MenuProblem] {
         i.visible.compactMap { id in
             guard case .unreadable? = i.scan.status(id.slug)?.config.status else { return nil }
-            let file = id.isCodex ? "config.toml" : ".claude.json"
+            let file = id.tool.configFileName
             return MenuProblem(id: "unreadable/\(id.slug)", kind: .unreadable, heading: "\(i.called(id.slug, first: true))'s \(file) can't be read",
                                subtitle: "Ornetic won't change it until it can be read", buttons: [],
                                headingAction: .show(.account(id.slug)), keys: ["unreadable/\(id.slug)"],
@@ -537,6 +542,7 @@ extension MenuBarModel {
         }
         group(claudeHeading, claudeRows)
         group(codexHeading, codexRows)
+        group(antigravityHeading, antigravityRows)
         lines += ["", Self.openTitle, "\(Self.settingsTitle)  ⌘,", "—", "\(Self.quitTitle)  ⌘Q"]
         return lines.joined(separator: "\n")
     }

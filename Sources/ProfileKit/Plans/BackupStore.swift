@@ -14,11 +14,12 @@ public enum BackupStore {
         public var items: [Item]
     }
 
-    /// Backs up one identity's `.claude.json` (its real target, if symlinked) for a plan.
+    /// Backs up one identity's server config file (its real target, if symlinked) for a plan.
     @discardableResult
     public static func backupConfig(_ env: PDEnvironment, identity: Identity, planId: String) throws -> URL {
         let src = URL(fileURLWithPath: FileOps.realPath(identity.configFile(home: env.home)))
-        let dst = env.backupsDir.appendingPathComponent(planId).appendingPathComponent("\(identity.slug).claude.json")
+        let suffix = identity.isClaude ? ".claude.json" : ".\(identity.tool.configFileName)"
+        let dst = env.backupsDir.appendingPathComponent(planId).appendingPathComponent("\(identity.slug)\(suffix)")
         if FileOps.exists(dst) { return dst }
         try FileOps.ensureDirectory(dst.deletingLastPathComponent())
         try FileOps.copySecure(src, to: dst)
@@ -52,6 +53,16 @@ public enum BackupStore {
                 try FileOps.copySecure(p, to: copy)
                 items.append(.init(original: p.path, copy: copy.path, sha256: Hashing.fileSHA256(copy), symlinkTo: nil))
             }
+        }
+        for i in identities where i.isAntigravity {
+            let cfg = i.configFile(home: env.home)
+            guard FileOps.exists(cfg) else { continue }
+            let dir = root.appendingPathComponent(i.slug)
+            try FileOps.ensureDirectory(dir)
+            let copy = dir.appendingPathComponent("mcp_config.json")
+            try FileOps.copySecure(URL(fileURLWithPath: FileOps.realPath(cfg)), to: copy)
+            items.append(.init(original: cfg.path, copy: copy.path, sha256: Hashing.fileSHA256(copy),
+                               symlinkTo: FileOps.isSymlink(cfg) ? FileOps.readLink(cfg) : nil))
         }
         for i in identities where i.isClaude {
             let dir = root.appendingPathComponent(i.slug)

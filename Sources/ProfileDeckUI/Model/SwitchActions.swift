@@ -110,7 +110,7 @@ extension AppModel {
     /// clicks (or when a confirmation opens), never while drawing.
     public func seen(_ item: String, slug: String) -> FileSeen? {
         guard let input, let i = input.identity(slug) else { return nil }
-        if i.isCodex && item == "skills" { return FileSeen(local: Self.codexSkillsPrint(env, i), shared: nil) }
+        if (i.isCodex || i.isAntigravity) && item == "skills" { return FileSeen(local: Self.codexSkillsPrint(env, i), shared: nil) }
         return FileSeen(local: Self.fingerprint(i.dir.appendingPathComponent(Self.localName(item, i))),
                         shared: Self.fingerprint(input.shared.folder.appendingPathComponent(item)))
     }
@@ -123,12 +123,12 @@ extension AppModel {
     /// Where each shared skill stands in a Codex account, in one string, to notice a change since the user looked.
     /// Reads only names and the empty folders' modes.
     nonisolated static func codexSkillsPrint(_ env: PDEnvironment, _ i: Identity) -> String {
-        let s = CodexSkills.survey(env, codexHome: i.dir)
+        let s = CodexSkills.survey(env, codexHome: i.dir, tool: i.tool)
         return (s.free.map { "free " + $0.path } + s.emptyInTheWay.map { "empty \($0.skill.path) \($0.mode)" }
                 + s.linked.map { "linked " + $0.path } + [s.folderProblem ?? ""]).joined(separator: "\n")
     }
 
-    /// A Codex account's shared skills. On links every shared skill it doesn't have (and, unless `newOnly`,
+    /// A Codex or Antigravity account's shared skills. On links every shared skill it doesn't have (and, unless `newOnly`,
     /// replaces the empty folders in their way, which the user was asked about). Off removes only the links the
     /// app made. Nil when there's nothing to change.
     nonisolated static func codexSkillsPlan(_ env: PDEnvironment, _ identity: Identity, on: Bool, seen: FileSeen?,
@@ -136,8 +136,8 @@ extension AppModel {
         if let seen, seen.local != codexSkillsPrint(env, identity) { throw PDError.precondition(staleMessage) }
         let slug = identity.slug
         let account = Copy.name(identity)
-        let record = CodexSkills.record(env, slug: slug)
-        let s = CodexSkills.survey(env, codexHome: identity.dir)
+        let record = CodexSkills.record(env, slug: slug, tool: identity.tool)
+        let s = CodexSkills.survey(env, codexHome: identity.dir, tool: identity.tool)
         var op: PlanOp
         let title: String
         if on {
@@ -166,6 +166,16 @@ extension AppModel {
         return result.plan?.status == .applied
     }
 
+    /// The account status's Add: links the new shared skills an Antigravity account doesn't have yet.
+    @discardableResult
+    public func addNewAntigravitySkills(_ slug: String) async -> Bool {
+        let result = await run { ctx in
+            guard let identity = ctx.scan.identities.first(where: { $0.slug == slug && $0.isAntigravity }) else { return nil }
+            return try Self.codexSkillsPlan(ctx.env, identity, on: true, seen: nil, newOnly: true)
+        }
+        return result.plan?.status == .applied
+    }
+
     /// Shares one item (skills, settings.json…) with one account, or gives the account a separate copy.
     /// Sharing moves whatever the account had into a backup; Undo puts it back exactly.
     @discardableResult
@@ -177,6 +187,9 @@ extension AppModel {
                 // Codex takes the shared skills (one link each, next to its own) and the shared instructions only.
                 if item == "skills" { return try Self.codexSkillsPlan(ctx.env, identity, on: on, seen: seen) }
                 guard item == CodexSkills.sharedInstructions else { throw PDError.refused("Codex doesn't use the shared \(Presenter.itemName(item)).") }
+            } else if identity.isAntigravity {
+                if item == "skills" { return try Self.codexSkillsPlan(ctx.env, identity, on: on, seen: seen) }
+                throw PDError.refused("Antigravity doesn't use the shared \(Presenter.itemName(item)).")
             }
             let local = Self.localName(item, identity)
             let sourceName = local == item ? nil : item

@@ -46,8 +46,8 @@ public struct SwitchRow: Equatable, Sendable, Identifiable {
     public var loggedOut: Bool
     public var state: AccountSwitch
     public var tool: Identity.Tool = .claude
-    /// "Open Claude" or "Open Codex".
-    public var openTitle: String { tool == .codex ? "Open Codex" : "Open Claude" }
+    /// "Open Claude", "Open Codex" or "Open Antigravity".
+    public var openTitle: String { "Open \(tool.appName)" }
 }
 
 /// The short note at the end of a server's row. Nothing when every account simply has it.
@@ -145,6 +145,10 @@ extension Presenter {
         if let why = status.config.leftAlone(name) ?? i.report?.desired[slug]?[name]?.unsupported {
             return AccountSwitch(.none(why))
         }
+        if i.scan.identity(slug)?.isAntigravity == true, actual == nil,
+           let ps = i.pluginServers[slug]?.first(where: { $0.server == name }) {
+            return AccountSwitch(.none("From \(ps.plugin) plugin"))
+        }
         guard let id, let c = i.catalog, c.servers[id] != nil else {
             guard actual != nil else { return AccountSwitch(.none("Doesn't have it")) }
             let differs = foundDefinition(name, i)?.differs.contains(slug) ?? false
@@ -185,8 +189,8 @@ extension Presenter {
         return AccountSwitch(.replace("Uses a different version"))
     }
 
-    /// "Claude" or "Codex": the app an account belongs to.
-    static func app(_ slug: String, _ i: DeckInput) -> String { i.scan.identity(slug)?.isCodex == true ? "Codex" : "Claude" }
+    /// "Claude", "Codex" or "Antigravity": the app an account belongs to.
+    static func app(_ slug: String, _ i: DeckInput) -> String { i.scan.identity(slug)?.tool.appName ?? "Claude" }
 
     /// Every account's row, Claude's first, then Codex's (which the page shows under a heading of their own).
     public static func serverAccounts(name: String, id: String?, _ i: DeckInput) -> [SwitchRow] {
@@ -238,11 +242,19 @@ extension Presenter {
             : on.count == 1 ? "It's on \(i.called(on[0]))."
             : "It's on \(Copy.count(on.count, "account")) (\(i.names(on)))."
         let codex = on.filter { i.scan.identity($0)?.isCodex == true }
-        let claude = on.filter { i.scan.identity($0)?.isCodex != true }
+        let agy = on.filter { i.scan.identity($0)?.isAntigravity == true }
+        let claude = on.filter { i.scan.identity($0)?.isClaude == true }
         // Only where Codex has the shared version: the ChatGPT app reads the default Codex's file too.
-        let removed = codex.isEmpty ? "It's removed from every account."
-            : i.env.chatGPTApp != nil && codex.contains("codex") ? "It's removed from every account, including Codex and the ChatGPT app."
-            : "It's removed from every account, including Codex."
+        var included: [String] = []
+        if !codex.isEmpty {
+            included.append(i.env.chatGPTApp != nil && codex.contains("codex") ? "Codex and the ChatGPT app" : "Codex")
+        }
+        if !agy.isEmpty { included.append("Antigravity") }
+        let removed: String = switch included.count {
+        case 0: "It's removed from every account."
+        case 1: "It's removed from every account, including \(included[0])."
+        default: "It's removed from every account, including \(included[0]) and \(included[1])."
+        }
         let rules = claude.isEmpty ? "" : " Connector logins for \(name) and permission rules like mcp__\(name)__* stop working there."
         return Confirmation(title: "Remove “\(name)”?",
                             message: "\(removed) \(who)\(rules) You can undo this.",
@@ -270,7 +282,7 @@ extension Presenter {
         let local = isLocal(def)
         return ServerDetails(label: local ? "Command" : "Address",
                              value: serverSummary(def) ?? (local ? "Runs on this Mac" : "Remote server"),
-                             signIn: local || !keys.isEmpty ? nil : i.visible.contains(where: \.isCodex) ? "In Claude or Codex" : "In Claude",
+                             signIn: local || !keys.isEmpty ? nil : "In \(appChoices(i))",
                              keys: keys, serverId: id)
     }
 
@@ -377,9 +389,10 @@ extension Presenter {
     /// One account's row on the Skills, Agents, Commands, Claude Settings or Instructions page.
     public static func folderSwitch(_ item: String, slug: String, _ i: DeckInput) -> AccountSwitch {
         let noun = itemName(item)
-        guard i.scan.identity(slug)?.isClaude ?? true else {
-            if let c = i.shared.codex[slug], let s = codexFolderSwitch(item, c, i) { return s }
-            return AccountSwitch(.none("Codex doesn't use the shared \(noun)"), enabled: false)
+        if let id = i.scan.identity(slug), !id.isClaude {
+            if id.isCodex, let c = i.shared.codex[slug], let s = codexFolderSwitch(item, c, i) { return s }
+            if id.isAntigravity, let a = i.shared.antigravity[slug], let s = antigravityFolderSwitch(item, a) { return s }
+            return AccountSwitch(.none("\(id.tool.appName) doesn't use the shared \(noun)"), enabled: false)
         }
         let status = i.shared.status[slug]?[item] ?? .notInSource
         guard i.shared.available.contains(item), status != .notInSource else {
@@ -420,6 +433,25 @@ extension Presenter {
         }
     }
 
+    /// Antigravity's accounts on the Skills page.
+    public static func antigravityFolderAccounts(_ item: String, _ i: DeckInput) -> [SwitchRow] {
+        i.visible.filter(\.isAntigravity).compactMap { a in
+            guard let c = i.shared.antigravity[a.slug], let state = antigravityFolderSwitch(item, c) else { return nil }
+            return SwitchRow(id: a.slug, name: Copy.name(a), loggedOut: i.scan.status(a.slug)?.kind == .notLoggedIn, state: state, tool: .antigravity)
+        }
+    }
+
+    static func antigravityFolderSwitch(_ item: String, _ c: CodexShared) -> AccountSwitch? {
+        guard item == "skills" else { return nil }
+        if let why = c.folderProblem { return AccountSwitch(.none(why), enabled: false) }
+        if c.sharedCount == 0 { return AccountSwitch(.toggle(false, "No shared skills yet", false), enabled: false) }
+        if c.skillsOn {
+            let n = c.missing.count
+            return AccountSwitch(.toggle(true, n == 0 ? nil : "\(Copy.count(n, "new shared skill")) not added yet", false))
+        }
+        return AccountSwitch(.toggle(false, nil, c.emptyInTheWay > 0))
+    }
+
     /// A Codex account's switch for the shared skills or instructions. Nil where Codex has no switch.
     static func codexFolderSwitch(_ item: String, _ c: CodexShared, _ i: DeckInput) -> AccountSwitch? {
         switch item {
@@ -453,10 +485,11 @@ extension Presenter {
         guard folderSwitch(item, slug: slug, i).asksBeforeOn else { return nil }
         let noun = itemName(item)
         let title = "Replace the \(noun) on “\(i.name(slug))”?"
-        if item == "skills", let c = i.shared.codex[slug] {
+        if item == "skills", let c = i.shared.codex[slug] ?? i.shared.antigravity[slug] {
             let n = c.emptyInTheWay
+            let app = i.scan.identity(slug)?.tool.appName ?? "Codex"
             return Confirmation(title: "Replace empty folders on “\(i.name(slug))”?",
-                                message: "Codex's skills folder has \(Copy.count(n, "empty folder")) in the way of shared skills. \(n == 1 ? "It's" : "They're") replaced with links. You can undo this.")
+                                message: "\(app)'s skills folder has \(Copy.count(n, "empty folder")) in the way of shared skills. \(n == 1 ? "It's" : "They're") replaced with links. You can undo this.")
         }
         let codexStatus = item == "CLAUDE.md" ? i.shared.codex[slug]?.instructions : nil
         switch codexStatus ?? i.shared.status[slug]?[item] ?? .notInSource {
@@ -499,7 +532,11 @@ extension Presenter {
         // A link to something that isn't there to share any more isn't something this window can act on.
         return page.items.contains { item in
             i.shared.available.contains(item) && i.visible.contains { a in
-                let status = a.isCodex ? (item == "CLAUDE.md" ? i.shared.codex[a.slug]?.instructions : nil) : i.shared.status[a.slug]?[item]
+                let status: LinkStatus? = switch a.tool {
+                case .claude: i.shared.status[a.slug]?[item]
+                case .codex: item == "CLAUDE.md" ? i.shared.codex[a.slug]?.instructions : nil
+                case .antigravity: nil
+                }
                 if case .broken = status { return true } else { return false }
             }
         }

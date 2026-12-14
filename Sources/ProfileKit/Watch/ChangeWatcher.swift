@@ -157,6 +157,17 @@ public final class ChangeWatcher: @unchecked Sendable {
                 }
                 continue
             }
+            if i.isAntigravity {
+                urls.append(i.dir)
+                urls.append(i.dir.appendingPathComponent("config.json"))
+                urls.append(i.dir.appendingPathComponent("plugins"))
+                urls.append(CodexSkills.recordFile(env, slug: i.slug, tool: .antigravity))
+                let skills = CodexSkills.skillsFolder(codexHome: i.dir)
+                for l in CodexSkills.record(env, slug: i.slug, tool: .antigravity).links where CodexSkills.validName(l.name) {
+                    urls.append(skills.appendingPathComponent(l.name))
+                }
+                continue
+            }
             let settings = i.dir.appendingPathComponent("settings.json")
             urls.append(settings)
             // A linked settings file changes at its real path, which may be outside every account.

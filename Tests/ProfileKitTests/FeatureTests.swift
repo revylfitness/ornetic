@@ -178,7 +178,7 @@ import Testing
         #!/bin/zsh
         # profile-deck shim for work. Remove from Profile Deck > Settings.
         eval "$(\(Launcher.pdctlPath(h.env).shellQuoted) env 'work')" || exit 1
-        exec '\(tool.rawValue)' "$@"
+        exec \(Launcher.command(for: account, env: h.env).shellQuoted) "$@"
 
         """
         try Data(legacy.utf8).write(to: path)
