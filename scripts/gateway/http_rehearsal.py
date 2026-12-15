@@ -16,21 +16,22 @@ class Upstream(http.server.BaseHTTPRequestHandler):
         obj = ({k:v[0] for k,v in urllib.parse.parse_qs(data.decode()).items()} if self.headers.get("content-type","").startswith("application/x-www-form-urlencoded") else json.loads(data)) if data else {}
         with lock: calls.append((self.path,self.headers.get("Authorization"),obj))
         code, typ, out = 200, "application/json", {}
-        if self.path.endswith("/oauth/token"): out={"access_token":"fictional-renewed","refresh_token":"fictional-next-"+obj["grant_type"],"expires_in":3600,"token_type":"Bearer"}
-        elif self.path.endswith("/usage") and self.headers.get("Authorization") == "Bearer fixture-c2": code,out=429,{"reason":"fixture limit"}
-        elif self.path.endswith("/rate-limit-reset-credits/consume"): out={"code":"already_redeemed"}
-        elif self.path.endswith("/rate-limit-reset-credits"): out={"credits":[]}
-        elif "/wham/usage" in self.path: out={"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":23,"reset_at":2147483647}}}
-        elif "/oauth/usage" in self.path: out={"five_hour":{"utilization":14,"resets_at":None}}
-        elif self.path.endswith("count_tokens"): out={"input_tokens":3}
-        elif self.path.endswith("/messages"):
+        path_only = urllib.parse.urlsplit(self.path).path
+        if path_only.endswith("/oauth/token"): out={"access_token":"fictional-renewed","refresh_token":"fictional-next-"+obj["grant_type"],"expires_in":3600,"token_type":"Bearer"}
+        elif path_only.endswith("/usage") and self.headers.get("Authorization") == "Bearer fixture-c2": code,out=429,{"reason":"fixture limit"}
+        elif path_only.endswith("/rate-limit-reset-credits/consume"): out={"code":"already_redeemed"}
+        elif path_only.endswith("/rate-limit-reset-credits"): out={"credits":[]}
+        elif "/wham/usage" in path_only: out={"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":23,"reset_at":2147483647}}}
+        elif "/oauth/usage" in path_only: out={"five_hour":{"utilization":14,"resets_at":None}}
+        elif path_only.endswith("count_tokens"): out={"input_tokens":3}
+        elif path_only.endswith("/messages"):
             if obj.get("stream"):
                 typ="text/event-stream"; out=b'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"abc"}}\n\n'
                 if obj.get("max_tokens") != 7: out+=b'event: message_stop\ndata: {"type":"message_stop"}\n\n'
             else: out={"id":"fixture","type":"message","model":obj["model"],"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}
-        elif self.path.endswith("/responses") and obj.get("input")=="fixture-rate-limited":
+        elif path_only.endswith("/responses") and obj.get("input")=="fixture-rate-limited":
             code,out=429,{"error":"fictional rate limit"}
-        elif self.path.endswith("/responses"):
+        elif path_only.endswith("/responses"):
             typ="text/event-stream"
             output=[{"type":"function_call","name":"fictional"}] if getattr(self.server,"return_tool",False) else []
             event={"type":"response.completed","response":{"id":"r","object":"response","status":"completed","output":output,"model":getattr(self.server,"reported_model",None) or obj["model"]}}
@@ -85,7 +86,9 @@ def run():
                 assert request(port,"/v1/models",mg)[0]==401 and request(port,"/v0/management/auth-files",model)[0]==401
                 accounts=request(port,"/v0/management/auth-files",mg)[1]["files"]; assert len(accounts)==6
                 assert all(isinstance(a["id"],str) and isinstance(a["auth_index"],str) for a in accounts)
-                assert request(port,"/v0/management/auth-files/models?name=c3.json",mg)[0]==503
+                assert request(port,"/v0/management/auth-files/models?name=g1.json",mg)[0]==503
+                c3_status,c3_body=request(port,"/v0/management/auth-files/models?name=c3.json",mg)
+                assert c3_status==200 and {"id":"claude-opus-5-5"} in c3_body["models"]
                 assert request(port,"/v0/management/auth-files/models?name=c1.json",mg)[1]["models"]==[{"id":"claude-opus-5-5"}]
                 u="https://api.anthropic.com/api/oauth/usage"; assert api(port,"c2",u)[1]["status_code"]==429
                 assert json.loads(api(port,"c1",u)[1]["body"])["five_hour"]["utilization"]==14
@@ -94,7 +97,7 @@ def run():
                 print("PASS separate credentials, public account identities, model discovery, partial failure and destination restrictions")
                 for _ in range(3):
                     assert request(port,"/v1/messages",model,{"model":"opus","max_tokens":8,"messages":[]})[1]["model"]=="claude-opus-5-5"
-                assert [c[1] for c in calls if c[0].endswith("/messages")][-3:]==["Bearer fixture-c1","Bearer fixture-c2","Bearer fixture-c3"]
+                assert [c[1] for c in calls if urllib.parse.urlsplit(c[0]).path.endswith("/messages")][-3:]==["Bearer fixture-c1","Bearer fixture-c2","Bearer fixture-c3"]
                 status,stream=request(port,"/v1/messages",model,{"model":"opus","stream":True,"max_tokens":8,"messages":[]});assert status==200 and b"message_stop" in stream
                 req={"model":"gpt-6.1-sol","input":"fictional","reasoning":{"effort":"xhigh"}}
                 assert request(port,"/v1/responses",model,req)[1]["status"]=="completed"

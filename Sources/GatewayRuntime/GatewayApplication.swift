@@ -43,13 +43,24 @@ struct GatewayApplication: Sendable {
         self.vault = vault; self.transport = transport; self.generation = generation
     }
 
-    private static let defaultClaudeModels = [
+    static let defaultClaudeModels = [
         "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
         "claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"
     ]
-    private static let defaultCodexModels = [
+    static let defaultCodexModels = [
         "gpt-6.1-sol", "gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex", "gpt-5.1-codex-max", "gpt-5.1-codex", "gpt-5-codex"
     ]
+
+    static func reportedModels(for account: GatewayAccount) -> [String]? {
+        if let explicit = account.models {
+            return explicit
+        }
+        switch account.provider {
+        case .claude: return defaultClaudeModels
+        case .codex: return defaultCodexModels
+        default: return nil
+        }
+    }
 
     static func sanitizeHeader(_ value: String?) -> String? {
         guard let value, !value.isEmpty, value.utf8.count <= 512,
@@ -105,12 +116,8 @@ struct GatewayApplication: Sendable {
             guard trial == nil else {throw GatewayError.blocked}
             var m = Set<String>()
             for a in img.accounts where a.enabled && (client.pinnedAccount == nil || a.id == client.pinnedAccount) {
-                if let explicit = a.models {
-                    m.formUnion(explicit)
-                } else if a.provider == .claude {
-                    m.formUnion(Self.defaultClaudeModels)
-                } else if a.provider == .codex {
-                    m.formUnion(Self.defaultCodexModels)
+                if let models = Self.reportedModels(for: a) {
+                    m.formUnion(models)
                 }
             }
             let ids = m.union(img.aliases.filter { m.contains($0.value.model) }.keys).sorted()
@@ -132,7 +139,7 @@ struct GatewayApplication: Sendable {
             let names = ex.url.queryItems?.filter { $0.name == "name" } ?? []
             guard names.count == 1, let a = img.accounts.first(where:{ $0.id == names[0].value }) else { throw WireFailure.status(.notFound,"Unknown account.") }
             if let trial {guard trial.journal.trial.accounts[a.index]==a.provider else {throw GatewayError.blocked};try trial.admit(.limits,"models:"+a.index)}
-            guard let models = a.models else { return WireReply(.serviceUnavailable,["error":"Models have not been reported."]) }
+            guard let models = Self.reportedModels(for: a) else { return WireReply(.serviceUnavailable,["error":"Models have not been reported."]) }
             return WireReply(.ok,["models":.array(models.map { ["id":.string($0)] })])
         case ("GET","/v8/management/config"),("GET","/v8/management/config.yaml"):
             let doc=try V8Document(img)

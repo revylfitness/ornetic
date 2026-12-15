@@ -13,6 +13,7 @@ import GatewayCore
     @State private var hasEasy = false
     @State private var easyPort: Int?
     @State private var installed = false
+    @State private var attemptedReload = false
     private var address: String { "http://127.0.0.1:\(state.runningPort ?? state.port)" }
     var body: some View {
         Form {
@@ -58,7 +59,18 @@ import GatewayCore
             installed=GatewayRegistration.installed; hasEasy=FileManager.default.fileExists(atPath:EasySource.installedRoot.appendingPathComponent("cpa-core/config.yaml").path)
             if hasEasy { easyPort = await Task.detached { try? EasySource(EasySource.installedRoot).listenerPort(loopbackOnly:true) }.value }
             while !Task.isCancelled {
-                if GatewayRegistration.enabled, !working { let reply=await GatewayClientConnection.perform(.init(.status)); if let s=reply.snapshot {state=s} else if let e=reply.error {state.state=e} }
+                if GatewayRegistration.enabled, !working {
+                    var reply = await GatewayClientConnection.perform(.init(.status))
+                    if reply.snapshot == nil, !attemptedReload {
+                        attemptedReload = true
+                        if (try? GatewayRegistration.reload()) != nil {
+                            try? await Task.sleep(for: .milliseconds(500))
+                            reply = await GatewayClientConnection.perform(.init(.status))
+                        }
+                    }
+                    if let s = reply.snapshot { state = s; attemptedReload = false }
+                    else if let e = reply.error { state.state = e }
+                }
                 else if GatewayRegistration.needsApproval { state.state="Allow Ornetic in Login Items" }
                 try? await Task.sleep(for:.seconds(3))
             }

@@ -15,9 +15,10 @@ it("reads this generation of the real Swift worker without losing healthy peers"
     const one = (id: string) => rows.find(r => r.id === id)!;
     expect(one("c1.json").usageLimits.windows.map(w => w.usedPercent)).toContain(14);
     expect(one("c2.json").usageLimits.unavailable).toBeTruthy();
-    expect(one("c3.json").models).toBeUndefined();
+    expect(one("c3.json").models).toContain("claude-opus-5-5");
     expect(one("c3.json").usageLimits.windows.map(w => w.usedPercent)).toContain(14);
     expect(one("o1.json").usageLimits.windows.map(w => w.usedPercent)).toContain(23);
+    expect(one("g1.json").models).toBeUndefined();
     expect(one("g1.json").usageLimits.windows.map(w => w.usedPercent)).toContain(40);
     expect(one("a1.json").usageLimits.windows.map(w => w.usedPercent)).toContain(25);
     const refused = yield* Effect.flip(api.readAccounts({ ...config, managementKey:"fixture-model" }));

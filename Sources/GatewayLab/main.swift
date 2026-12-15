@@ -48,7 +48,7 @@ do {
             s.clients = [.init(name:"Shared CLI",consumers:["Claude Code","Codex"],key:"fixture-model")]
             for (id,p) in [("c1",GatewayProvider.claude),("c2",.claude),("c3",.claude),("o1",.codex),("g1",.xai),("a1",.antigravity)] {
                 let model = p == .claude ? "claude-opus-5-5" : p == .codex ? "gpt-6.1-sol" : "other"
-                var account = GatewayAccount(id:id+".json",index:"idx-"+id,name:id,provider:p,models:id == "c3" ? nil : [model])
+                var account = GatewayAccount(id:id+".json",index:"idx-"+id,name:id,provider:p,models:(id == "c3" || id == "g1") ? nil : [model])
                 if p == .codex && args[0].hasPrefix("seed-socket") { account.websockets = args[0] != "seed-socket-http" }
                 account.workspace = p == .codex ? "example-workspace" : nil; account.project = p == .antigravity ? "example-project" : nil
                 s.accounts.append(account); s.grants[account.id] = .init(.oauth,token:"fixture-"+id)

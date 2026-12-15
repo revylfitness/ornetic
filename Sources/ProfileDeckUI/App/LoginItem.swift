@@ -33,5 +33,14 @@ final class SystemLoginItem: LoginItem {
         guard installed else { throw GatewayError.unauthorized }
         if service.status == .notRegistered || service.status == .notFound { try service.register() }
     }
+    static func reload() throws {
+        guard installed else { throw GatewayError.unauthorized }
+        do {
+            try service.register()
+        } catch {
+            try? service.unregister()
+            try service.register()
+        }
+    }
     static func settings() { SMAppService.openSystemSettingsLoginItems() }
 }

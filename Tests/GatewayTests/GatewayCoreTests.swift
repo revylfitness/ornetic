@@ -1,6 +1,7 @@
 import XCTest
 import Foundation
 import GatewayCore
+@testable import GatewayRuntime
 
 final class GatewayCoreTests: XCTestCase {
     func testScopedKeysAndRedemption() throws {
@@ -105,5 +106,19 @@ extension GatewayCoreTests {
         XCTAssertEqual(imported.grants[codex.id]?.oauthClientID, "app_EMoamEEZ73f0CkXaXp7hrann")
         let claude = try XCTUnwrap(imported.accounts.first { $0.provider == .claude })
         XCTAssertEqual(imported.grants[claude.id]?.oauthClientID, "9d1c250a-e61b-44d9-88ed-5944d1962f5e")
+    }
+
+    func testReportedModelsFallBackToProviderDefaults() {
+        let claudeDefault = GatewayAccount(id: "c.json", index: "c", name: "c", provider: .claude, models: nil)
+        XCTAssertEqual(GatewayApplication.reportedModels(for: claudeDefault), GatewayApplication.defaultClaudeModels)
+
+        let codexDefault = GatewayAccount(id: "o.json", index: "o", name: "o", provider: .codex, models: nil)
+        XCTAssertEqual(GatewayApplication.reportedModels(for: codexDefault), GatewayApplication.defaultCodexModels)
+
+        let explicit = GatewayAccount(id: "e.json", index: "e", name: "e", provider: .claude, models: ["claude-opus-5-5"])
+        XCTAssertEqual(GatewayApplication.reportedModels(for: explicit), ["claude-opus-5-5"])
+
+        let unreported = GatewayAccount(id: "g.json", index: "g", name: "g", provider: .xai, models: nil)
+        XCTAssertNil(GatewayApplication.reportedModels(for: unreported))
     }
 }
