@@ -47,7 +47,7 @@ public actor GatewaySupervisor {
                 if let workspace = profile.workspace { img.accounts[idx].workspace = workspace }
                 if let plan = profile.plan { img.accounts[idx].plan = plan }
                 img.grants[replaceID] = grant
-                img.cooldowns[replaceID] = nil
+                img.clearCooldowns(for: replaceID)
                 img.rotations?[replaceID] = nil
             } else {
                 var account = GatewayAccount(
@@ -131,6 +131,52 @@ public actor GatewaySupervisor {
                 cachedQuotas[item.id] = item
             }
         }
+        vault.saveQuotas(Array(cachedQuotas.values))
+    }
+    private func refreshModelCatalog(syncCodex: Bool) async throws -> String {
+        let img = try vault.read()
+        let client = try transport()
+        let oauthHelper = try oauth()
+        var grants = img.grants
+        for account in img.accounts where account.enabled && [.claude, .codex].contains(account.provider) {
+            guard let grant = grants[account.id],
+                  grant.kind == .oauth, !grant.pending,
+                  let expiry = grant.expires, expiry < Date().addingTimeInterval(45),
+                  grant.refreshToken != nil, grant.oauthClientID != nil else { continue }
+            if let renewed = try? await oauthHelper.renew(account.id) {
+                grants[account.id] = renewed
+            }
+        }
+        let fetched = await ModelCatalogFetcher.fetch(accounts: img.accounts, grants: grants, transport: client)
+        guard !fetched.modelsByProvider.isEmpty else {
+            return fetched.errors.isEmpty ? "No enabled Claude or Codex accounts to query." : fetched.errors.joined(separator: " ")
+        }
+        try vault.change { s in
+            var merged = s.catalogModels ?? [:]
+            for (provider, models) in fetched.modelsByProvider {
+                merged[provider] = models
+            }
+            s.catalogModels = merged
+            s.catalogUpdatedAt = Date()
+        }
+        var parts: [String] = []
+        if let c = fetched.modelsByProvider[GatewayProvider.claude.rawValue] { parts.append("\(c.count) Claude") }
+        if let o = fetched.modelsByProvider[GatewayProvider.codex.rawValue] { parts.append("\(o.count) Codex") }
+        var summary = "Updated catalog: " + parts.joined(separator: ", ") + " models."
+        if syncCodex && !vault.isRehearsal, let rawCodex = fetched.rawCodexPayload {
+            switch ModelCatalogFetcher.syncCodexCatalog(rawCodexData: rawCodex) {
+            case .synced(_, let added, let total):
+                summary += added > 0 ? " Codex catalog synced (+\(added), \(total) total)." : " Codex catalog up to date (\(total) models)."
+            case .skipped:
+                break
+            case .failed(let reason):
+                summary += " \(reason)"
+            }
+        }
+        if !fetched.errors.isEmpty {
+            summary += " " + fetched.errors.joined(separator: " ")
+        }
+        return summary
     }
     private var bootstrapped = false
     private struct Intent: Codable { var session: String; var running: Bool }
@@ -146,6 +192,9 @@ public actor GatewaySupervisor {
         guard vault.exists else { return }
         do {
             let img=try vault.read(), last=saved()
+            if cachedQuotas.isEmpty {
+                for q in vault.loadQuotas() { cachedQuotas[q.id] = q }
+            }
             if !vault.isRehearsal,let j=try GatewayHandoff(vault).existing(),j.phase != .committed {
                 if j.phase == .restored {explanation="Previous service restored";return}
                 let result=try await GatewayRecovery(vault).run(MacRecovery(vault:vault));explanation=result == .restored ? "Previous service restored":"Restore needs attention";return
@@ -287,6 +336,9 @@ public actor GatewaySupervisor {
                 message = "Sign-in cancelled."
             case .fetchQuotas:
                 try await fetchAllQuotas()
+            case .refreshModels:
+                let syncCodex = r.fields["syncCodex"] != "false"
+                message = try await refreshModelCatalog(syncCodex: syncCodex)
             case .renewAccount:
                 guard let id=r.fields["id"],try vault.read().revision==r.revision else {throw GatewayError.conflict}
                 _=try await oauth().renew(id);message="Account renewed."

@@ -39,21 +39,30 @@ struct GatewayApplication: Sendable {
     let vault: GatewayVault, transport: ProviderTransport, pool = GatewayPool()
     let generation: String
     let counters = RuntimeCounters()
+    let quotaScores = QuotaScoreCache()
     init(vault: GatewayVault, transport: ProviderTransport, generation: String) {
         self.vault = vault; self.transport = transport; self.generation = generation
     }
 
     static let defaultClaudeModels = [
-        "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+        "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
+        "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+        "claude-opus-5", "claude-sonnet-5",
         "claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"
     ]
     static let defaultCodexModels = [
-        "gpt-6.1-sol", "gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex", "gpt-5.1-codex-max", "gpt-5.1-codex", "gpt-5-codex"
+        "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra",
+        "gpt-6.1-terra", "gpt-6.1-sol",
+        "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
+        "gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex", "gpt-5.1-codex-max", "gpt-5.1-codex", "gpt-5-codex"
     ]
 
-    static func reportedModels(for account: GatewayAccount) -> [String]? {
+    static func reportedModels(for account: GatewayAccount, catalog: [String: [String]]? = nil) -> [String]? {
         if let explicit = account.models {
             return explicit
+        }
+        if let cached = catalog?[account.provider.rawValue], !cached.isEmpty {
+            return cached
         }
         switch account.provider {
         case .claude: return defaultClaudeModels
@@ -116,7 +125,7 @@ struct GatewayApplication: Sendable {
             guard trial == nil else {throw GatewayError.blocked}
             var m = Set<String>()
             for a in img.accounts where a.enabled && (client.pinnedAccount == nil || a.id == client.pinnedAccount) {
-                if let models = Self.reportedModels(for: a) {
+                if let models = Self.reportedModels(for: a, catalog: img.catalogModels) {
                     m.formUnion(models)
                 }
             }
@@ -139,7 +148,7 @@ struct GatewayApplication: Sendable {
             let names = ex.url.queryItems?.filter { $0.name == "name" } ?? []
             guard names.count == 1, let a = img.accounts.first(where:{ $0.id == names[0].value }) else { throw WireFailure.status(.notFound,"Unknown account.") }
             if let trial {guard trial.journal.trial.accounts[a.index]==a.provider else {throw GatewayError.blocked};try trial.admit(.limits,"models:"+a.index)}
-            guard let models = Self.reportedModels(for: a) else { return WireReply(.serviceUnavailable,["error":"Models have not been reported."]) }
+            guard let models = Self.reportedModels(for: a, catalog: img.catalogModels) else { return WireReply(.serviceUnavailable,["error":"Models have not been reported."]) }
             return WireReply(.ok,["models":.array(models.map { ["id":.string($0)] })])
         case ("GET","/v8/management/config"),("GET","/v8/management/config.yaml"):
             let doc=try V8Document(img)
@@ -161,7 +170,7 @@ struct GatewayApplication: Sendable {
         case ("POST","/v0/management/reset-quota"), ("POST","/v8/management/routing/cooldown/reset"):
             guard trial == nil, let idx = try JSONValue.parse(ex.data)["auth_index"]?.stringValue,
                   let a = img.accounts.first(where:{ $0.index == idx && $0.enabled }) else { throw GatewayError.invalid }
-            try vault.change(img.revision) { $0.cooldowns[a.id] = nil }
+            try vault.change(img.revision) { $0.clearCooldowns(for: a.id) }
             return WireReply(.ok,["status":"ok","auth_index":.string(idx)])
         case ("POST","/v0/management/api-call"), ("POST","/v8/management/requests/api-call"):
             let call = try JSONDecoder().decode(HubProxyCall.self,from:ex.data)
@@ -221,6 +230,9 @@ struct GatewayApplication: Sendable {
                         op: GatewayOperation, client: GatewayClient, writer: Writer, trial: TrialAdmission?) async throws -> GatewayAccount? {
         var last: (refusal: ModelRefusal, account: GatewayAccount)?
         var routing = img
+        let rawHeaders = Dictionary(ex.head.headers.map { ($0.name, $0.value) }, uniquingKeysWith: { first, _ in first })
+        let sessionKey = trial == nil ? GatewayOperation.sessionKey(headers: rawHeaders, body: object, clientID: client.id, operation: op) : nil
+        let utilization = (trial == nil && img.policy == .leastUsed) ? await quotaScores.current(vault: vault) : [:]
         rounds: for _ in 0...(trial == nil ? img.retryRounds ?? 0 : 0) {
             var tried = Set<String>()
             while true {
@@ -234,7 +246,8 @@ struct GatewayApplication: Sendable {
                           routing.disableCooling == img.disableCooling, routing.accounts == img.accounts,
                           routing.aliases == img.aliases else { break rounds }
                 }
-                guard let account = await pool.next(routing,operation:op,model:model,client:client,excluding:tried) else { break }
+                guard let account = await pool.next(routing,operation:op,model:model,client:client,excluding:tried,
+                                                    sessionKey:sessionKey,utilization:utilization) else { break }
                 tried.insert(account.id)
                 do {
                     try await attempt(ex,img:routing,object:object,model:model,op:op,account:account,usageAlias:aliasName,
@@ -308,12 +321,28 @@ struct GatewayApplication: Sendable {
             if trial != nil { throw GatewayError.unavailable }
             let refusal = await ModelRefusal(response:r, provider:a.provider,
                                              immediateFailover:a.disableCooling ?? img.disableCooling ?? false)
-            let seconds = min(3600,max(1,Int(r.headers.first(name:"retry-after") ?? "") ?? 30))
-            if r.status == .tooManyRequests, refusal.retryable, !(a.disableCooling ?? img.disableCooling ?? false) {
+            let code = refusal.statusCode
+            let shouldCool = refusal.retryable && (code == 429 || code == 503 || code == 529)
+            if shouldCool, !(a.disableCooling ?? img.disableCooling ?? false) {
+                let seconds: Int
+                if code == 429 {
+                    seconds = min(3600, max(1, Int(refusal.retryAfterSeconds ?? 30)))
+                } else {
+                    seconds = min(60, max(5, Int(refusal.retryAfterSeconds ?? 15)))
+                }
+                let until = Date().addingTimeInterval(TimeInterval(seconds))
                 _ = try? vault.change { s in
                     guard let account = s.accounts.first(where: { $0.id == a.id }),
                           !(account.disableCooling ?? s.disableCooling ?? false) else { return }
-                    s.cooldowns[a.id] = Date().addingTimeInterval(TimeInterval(seconds))
+                    if s.isModelLevelCoolingEnabled {
+                        var map = s.modelCooldowns ?? [:]
+                        var perAccount = map[a.id] ?? [:]
+                        perAccount[model] = until
+                        map[a.id] = perAccount
+                        s.modelCooldowns = map
+                    } else {
+                        s.cooldowns[a.id] = until
+                    }
                 }
             }
             throw refusal
@@ -381,4 +410,14 @@ actor RuntimeCounters {
     private(set) var active = 0
     func begin() { active += 1 }
     func end() { active -= 1 }
+}
+actor QuotaScoreCache {
+    private var scores: [String: Double] = [:]
+    private var loadedAt: Date = .distantPast
+    func current(vault: GatewayVault, now: Date = Date()) -> [String: Double] {
+        if now.timeIntervalSince(loadedAt) < 5 { return scores }
+        loadedAt = now
+        scores = AccountQuota.utilizationMap(from: vault.loadQuotas(), now: now)
+        return scores
+    }
 }

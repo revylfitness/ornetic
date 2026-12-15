@@ -94,21 +94,53 @@ private struct QuotaWindowRow: View {
 }
 
 struct CooldownBadge: View {
-    let until: Date
+    let text: String
     let onReset: () -> Void
 
-    private var remainingText: String {
-        let secs = max(1, Int(until.timeIntervalSinceNow.rounded()))
-        if secs < 60 { return "Paused · \(secs)s" }
+    init(text: String, onReset: @escaping () -> Void) {
+        self.text = text
+        self.onReset = onReset
+    }
+
+    init(until: Date, onReset: @escaping () -> Void) {
+        self.text = "Paused · \(Self.formatRemaining(until))"
+        self.onReset = onReset
+    }
+
+    static func formatRemaining(_ until: Date, now: Date = Date()) -> String {
+        let secs = max(1, Int(until.timeIntervalSince(now).rounded()))
+        if secs < 60 { return "\(secs)s" }
         let mins = (secs + 59) / 60
-        return "Paused · \(mins)m"
+        if mins < 60 { return "\(mins)m" }
+        let hours = mins / 60
+        let rem = mins % 60
+        return rem > 0 ? "\(hours)h \(rem)m" : "\(hours)h"
+    }
+
+    static func shortModelName(_ model: String) -> String {
+        if model.hasPrefix("claude-") { return String(model.dropFirst(7)) }
+        return model
+    }
+
+    static func summary(accountUntil: Date?, modelCooldowns: [String: Date]?, now: Date = Date()) -> String? {
+        if let accountUntil, accountUntil > now {
+            return "Paused · \(formatRemaining(accountUntil, now: now))"
+        }
+        let active = (modelCooldowns ?? [:]).filter { $0.value > now }
+        guard !active.isEmpty else { return nil }
+        let latest = active.values.max()!
+        if active.count == 1, let only = active.keys.first {
+            return "Paused (\(shortModelName(only))) · \(formatRemaining(latest, now: now))"
+        }
+        return "Paused (\(active.count) models) · \(formatRemaining(latest, now: now))"
     }
 
     var body: some View {
         HStack(spacing: 6) {
-            Label(remainingText, systemImage: "pause.circle.fill")
+            Label(text, systemImage: "pause.circle.fill")
                 .font(.caption)
                 .foregroundStyle(.orange)
+                .lineLimit(1)
             Button("Reset", action: onReset)
                 .controlSize(.mini)
         }
@@ -292,7 +324,7 @@ struct GatewayActivityDashboard: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
-                Text(row.outcome)
+                Text(row.status >= 400 ? "\(row.outcome) · \(row.status)" : row.outcome)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(outcomeColor)
                 if let meter = row.meter, meter.reported {

@@ -15,7 +15,7 @@ extension ResponsesSocket {
             let inputs=turn.object["input"]?.arrayValue ?? []
             guard turn.client==start.client, turn.model==start.model, turn.image.accounts.contains(account),
                   let current=turn.image.grants[account.id], !current.pending,
-                  (account.disableCooling ?? turn.image.disableCooling ?? false) || (turn.image.cooldowns[account.id] ?? .distantPast)<=Date()
+                  !turn.image.isCoolingDown(account, model: turn.model)
             else { throw GatewayError.unsupported }
             if !dependent { transcript.removeAll() }
             transcript += inputs

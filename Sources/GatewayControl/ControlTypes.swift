@@ -4,8 +4,8 @@ import GatewayCore
 public enum ControlVerb: String, Codable, Sendable {
     case addInstance, readInstance, saveInstance, removeInstance
     case beginSignIn, finishSignIn, cancelSignIn, renewAccount
-    case fetchQuotas, resetCooldown
-    case status, setup, start, stop, configure, addAccount, enableAccount, removeAccount, issueKey, revokeKey, revealKey, addManagementKey, setAlias, removeAlias, previewImport, importEasy, restore
+    case fetchQuotas, resetCooldown, refreshModels
+    case status, setup, start, stop, configure, addAccount, updateAccount, enableAccount, removeAccount, issueKey, updateClient, revokeKey, revealKey, addManagementKey, setAlias, removeAlias, previewImport, importEasy, restore
 }
 public struct ControlRequest: Codable, Sendable {
     public var verb: ControlVerb
@@ -14,8 +14,8 @@ public struct ControlRequest: Codable, Sendable {
     public init(_ verb: ControlVerb, revision: Int? = nil, fields: [String:String] = [:]) { self.verb = verb; self.revision = revision; self.fields = fields }
 }
 public struct ClientDescription: Identifiable, Codable, Sendable {
-    public var id, name: String; public var consumers: [String]; public var enabled: Bool
-    public init(_ c: GatewayClient) { id = c.id; name = c.name; consumers = c.consumers; enabled = c.enabled }
+    public var id, name: String; public var consumers: [String]; public var enabled: Bool; public var pinnedAccount: String?
+    public init(_ c: GatewayClient) { id = c.id; name = c.name; consumers = c.consumers; enabled = c.enabled; pinnedAccount = c.pinnedAccount }
 }
 public struct ControlSnapshot: Codable, Sendable {
     public var configured = false, atLogin = false, usage = false, canRevealManagement = false
@@ -24,12 +24,20 @@ public struct ControlSnapshot: Codable, Sendable {
     public var generation: String?, instance: String?
     public var policy: RoutingPolicy = .roundRobin
     public var disableCooling: Bool?
+    public var modelLevelCooling = true
+    public var sessionAffinity = true
+    public var sessionAffinityTTL = GatewayImage.defaultSessionAffinityTTL
+    public var retryRounds = 0
+    public var retryAccountLimit = 0
     public var accounts: [GatewayAccount] = []
     public var clients: [ClientDescription] = []
     public var aliases: [String:GatewayAlias] = [:]
     public var renewable = Set<String>(), needsSignIn = Set<String>()
     public var cooldowns: [String: Date] = [:]
+    public var modelCooldowns: [String: [String: Date]] = [:]
     public var quotas: [AccountQuota] = []
+    public var catalogCounts: [String: Int] = [:]
+    public var catalogUpdatedAt: Date?
     public var signInPending = false
     public var signInStatus: String?
     public var activity: [GatewayReceipt] = []
@@ -49,13 +57,21 @@ public struct ControlSnapshot: Codable, Sendable {
         instance = try c.decodeIfPresent(String.self, forKey: .instance)
         policy = try c.decodeIfPresent(RoutingPolicy.self, forKey: .policy) ?? .roundRobin
         disableCooling = try c.decodeIfPresent(Bool.self, forKey: .disableCooling)
+        modelLevelCooling = try c.decodeIfPresent(Bool.self, forKey: .modelLevelCooling) ?? true
+        sessionAffinity = try c.decodeIfPresent(Bool.self, forKey: .sessionAffinity) ?? true
+        sessionAffinityTTL = try c.decodeIfPresent(Int.self, forKey: .sessionAffinityTTL) ?? GatewayImage.defaultSessionAffinityTTL
+        retryRounds = try c.decodeIfPresent(Int.self, forKey: .retryRounds) ?? 0
+        retryAccountLimit = try c.decodeIfPresent(Int.self, forKey: .retryAccountLimit) ?? 0
         accounts = try c.decodeIfPresent([GatewayAccount].self, forKey: .accounts) ?? []
         clients = try c.decodeIfPresent([ClientDescription].self, forKey: .clients) ?? []
         aliases = try c.decodeIfPresent([String: GatewayAlias].self, forKey: .aliases) ?? [:]
         renewable = try c.decodeIfPresent(Set<String>.self, forKey: .renewable) ?? []
         needsSignIn = try c.decodeIfPresent(Set<String>.self, forKey: .needsSignIn) ?? []
         cooldowns = try c.decodeIfPresent([String: Date].self, forKey: .cooldowns) ?? [:]
+        modelCooldowns = try c.decodeIfPresent([String: [String: Date]].self, forKey: .modelCooldowns) ?? [:]
         quotas = try c.decodeIfPresent([AccountQuota].self, forKey: .quotas) ?? []
+        catalogCounts = try c.decodeIfPresent([String: Int].self, forKey: .catalogCounts) ?? [:]
+        catalogUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .catalogUpdatedAt)
         signInPending = try c.decodeIfPresent(Bool.self, forKey: .signInPending) ?? false
         signInStatus = try c.decodeIfPresent(String.self, forKey: .signInStatus)
         activity = try c.decodeIfPresent([GatewayReceipt].self, forKey: .activity) ?? []
@@ -66,9 +82,22 @@ public struct ControlSnapshot: Codable, Sendable {
         instances=s.remotes ?? []; configured = true; atLogin = s.atLogin; usage = s.usage; canRevealManagement = s.displayManagementKey != nil
         state = "Stopped"; port = s.port; revision = s.revision; policy = s.policy; accounts = s.accounts; instance = s.instance
         clients = s.clients.map(ClientDescription.init); aliases = s.aliases; disableCooling=s.disableCooling
+        modelLevelCooling = s.isModelLevelCoolingEnabled
+        sessionAffinity = s.isSessionAffinityEnabled
+        sessionAffinityTTL = s.effectiveSessionAffinityTTL
+        retryRounds = s.retryRounds ?? 0
+        retryAccountLimit = s.retryAccountLimit ?? 0
         renewable = Set(s.grants.compactMap{ id,g in !g.pending && g.refreshToken != nil && g.oauthClientID != nil ? id:nil })
         needsSignIn = Set(s.grants.compactMap{ id,g in (g.pending && s.rotations?[id]?.received==nil) || (g.kind == .oauth && (g.expires ?? .distantFuture)<now && !renewable.contains(id)) ? id:nil })
         cooldowns = s.cooldowns.filter { $0.value > now }
+        var activeModelCooldowns: [String: [String: Date]] = [:]
+        for (accountID, entries) in s.modelCooldowns ?? [:] {
+            let live = entries.filter { $0.value > now }
+            if !live.isEmpty { activeModelCooldowns[accountID] = live }
+        }
+        modelCooldowns = activeModelCooldowns
+        catalogCounts = s.catalogModels?.mapValues(\.count) ?? [:]
+        catalogUpdatedAt = s.catalogUpdatedAt
     }
 }
 public struct ControlReply: Codable, Sendable {
@@ -96,16 +125,47 @@ public enum GatewayEditor {
         try vault.change(rev) { s in
             switch r.verb {
             case .configure:
-                if f["port"] != nil || f["usage"] != nil || f["policy"] != nil || f["disableCooling"] != nil {s.configurationYAML=nil}
-                if let raw=f["disableCooling"] { guard let flag=Bool(raw) else {throw GatewayError.invalid}; s.disableCooling=flag }
+                if f["port"] != nil || f["usage"] != nil || f["policy"] != nil || f["disableCooling"] != nil || f["retryRounds"] != nil || f["retryAccountLimit"] != nil { s.configurationYAML = nil }
+                if let raw = f["disableCooling"] {
+                    guard let flag = Bool(raw) else { throw GatewayError.invalid }
+                    s.disableCooling = flag
+                    if !flag && (s.retryRounds ?? 0) > 0 { s.retryRounds = 0 }
+                }
+                if let raw = f["modelLevelCooling"] { guard let flag = Bool(raw) else { throw GatewayError.invalid }; s.modelLevelCooling = flag }
+                if let raw = f["sessionAffinity"] { guard let flag = Bool(raw) else { throw GatewayError.invalid }; s.sessionAffinity = flag }
+                if let raw = f["sessionAffinityTTL"] {
+                    guard let ttl = Int(raw), (60...86400).contains(ttl) else { throw GatewayError.invalid }
+                    s.sessionAffinityTTL = ttl
+                }
+                if let raw = f["retryAccountLimit"] {
+                    guard let limit = Int(raw), limit >= 0 else { throw GatewayError.invalid }
+                    s.retryAccountLimit = limit
+                }
+                if let raw = f["retryRounds"] {
+                    guard let rounds = Int(raw), (0...3).contains(rounds) else { throw GatewayError.invalid }
+                    s.retryRounds = rounds
+                }
                 if let raw = f["port"] { guard let port = Int(raw), (1024...65535).contains(port) else { throw GatewayError.invalid }; s.port = port }
                 if let val = f["atLogin"] { guard let v = Bool(val) else { throw GatewayError.invalid }; s.atLogin = v }
                 if let val = f["usage"] { guard let v = Bool(val) else { throw GatewayError.invalid }; s.usage = v }
                 if let val = f["policy"] { guard let p = RoutingPolicy(rawValue:val) else { throw GatewayError.invalid }; s.policy = p }
             case .issueKey:
                 let name = try field("name"), secret = KeyVerifier.issue()
-                let c = GatewayClient(name:name,consumers:[name],key:secret,pinnedAccount:f["pin"])
+                let rawPin = f["pin"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let pin = (rawPin?.isEmpty == false) ? rawPin : nil
+                let c = GatewayClient(name:name,consumers:[name],key:secret,pinnedAccount:pin)
                 s.clients.append(c); s.clientSecrets[c.id] = secret; reveal = secret
+            case .updateClient:
+                guard let i = s.clients.firstIndex(where: { $0.id == f["id"] }) else { throw GatewayError.invalid }
+                if let rawPin = f["pin"] {
+                    let trimmed = rawPin.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty {
+                        s.clients[i].pinnedAccount = nil
+                    } else {
+                        guard s.accounts.contains(where: { $0.id == trimmed }) else { throw GatewayError.invalid }
+                        s.clients[i].pinnedAccount = trimmed
+                    }
+                }
             case .revokeKey:
                 guard let i = s.clients.firstIndex(where:{ $0.id == f["id"] }) else { throw GatewayError.invalid }
                 s.clients[i].enabled = false; s.clientSecrets[s.clients[i].id] = nil
@@ -117,16 +177,51 @@ public enum GatewayEditor {
                 var a = GatewayAccount(id:UUID().uuidString,index:UUID().uuidString,name:try field("name"),provider:p,models:models.isEmpty ? nil : models)
                 a.workspace = f["workspace"]; a.project = f["project"]
                 s.accounts.append(a); s.grants[a.id] = .init(k,token:try field("token"))
+            case .updateAccount:
+                guard let i = s.accounts.firstIndex(where: { $0.id == f["id"] }) else { throw GatewayError.invalid }
+                if let raw = f["weight"] {
+                    guard let w = Int(raw), (1...100).contains(w) else { throw GatewayError.invalid }
+                    s.accounts[i].weight = w
+                }
+                if let raw = f["tier"] {
+                    guard let t = Int(raw), (0...100).contains(t) else { throw GatewayError.invalid }
+                    s.accounts[i].tier = t
+                }
+                if let raw = f["disableCooling"] {
+                    switch raw {
+                    case "default", "": s.accounts[i].disableCooling = nil
+                    case "true": s.accounts[i].disableCooling = true
+                    case "false":
+                        s.accounts[i].disableCooling = false
+                        if s.accounts[i].enabled && (s.retryRounds ?? 0) > 0 { s.retryRounds = 0 }
+                    default: throw GatewayError.invalid
+                    }
+                }
+                if let raw = f["websockets"] {
+                    guard s.accounts[i].provider == .codex || raw == "default" || raw.isEmpty else { throw GatewayError.unsupported }
+                    switch raw {
+                    case "default", "": s.accounts[i].websockets = nil
+                    case "true": s.accounts[i].websockets = true
+                    case "false": s.accounts[i].websockets = false
+                    default: throw GatewayError.invalid
+                    }
+                }
+                if let raw = f["models"] {
+                    let parsed = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                    s.accounts[i].models = parsed.isEmpty ? nil : parsed
+                }
             case .enableAccount:
-                guard let i = s.accounts.firstIndex(where:{ $0.id == f["id"] }),let enable = Bool(try field("enabled")) else { throw GatewayError.invalid }; s.accounts[i].enabled = enable
+                guard let i = s.accounts.firstIndex(where:{ $0.id == f["id"] }),let enable = Bool(try field("enabled")) else { throw GatewayError.invalid }
+                s.accounts[i].enabled = enable
+                if enable && s.accounts[i].disableCooling == false && (s.retryRounds ?? 0) > 0 { s.retryRounds = 0 }
             case .removeAccount:
                 let id = try field("id"); guard s.rotations?[id] == nil, s.accounts.contains(where:{$0.id == id}), !s.clients.contains(where:{ $0.pinnedAccount == id && $0.enabled }) else { throw GatewayError.conflict }
-                s.accounts.removeAll { $0.id == id }; s.grants[id] = nil; s.cooldowns[id] = nil
+                s.accounts.removeAll { $0.id == id }; s.grants[id] = nil; s.clearCooldowns(for: id)
                 for i in s.clients.indices where s.clients[i].pinnedAccount == id { s.clients[i].pinnedAccount = nil }
             case .resetCooldown:
                 let id = try field("id")
-                if id == "*" { s.cooldowns.removeAll() }
-                else { guard s.accounts.contains(where: { $0.id == id }) else { throw GatewayError.invalid }; s.cooldowns[id] = nil }
+                if id == "*" { s.clearCooldowns(for: "*") }
+                else { guard s.accounts.contains(where: { $0.id == id }) else { throw GatewayError.invalid }; s.clearCooldowns(for: id) }
             case .setAlias: s.aliases[try field("name")] = .init(try field("model"),effort:f["effort"])
             case .removeAlias: s.aliases[try field("name")] = nil
             default: throw GatewayError.unsupported

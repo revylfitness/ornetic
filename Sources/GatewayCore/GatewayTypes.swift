@@ -53,7 +53,7 @@ public struct GatewayAccount: Identifiable, Codable, Equatable, Sendable {
         self.id = id; self.index = index; self.name = name; self.provider = provider; self.models = models
     }
 }
-public enum RoutingPolicy: String, Codable, CaseIterable, Sendable { case roundRobin, firstAvailable, weighted }
+public enum RoutingPolicy: String, Codable, CaseIterable, Sendable { case roundRobin, firstAvailable, weighted, leastUsed }
 public struct GatewayAlias: Codable, Equatable, Sendable {
     public var model: String
     public var effort: String?
@@ -116,10 +116,16 @@ public struct GatewayImage: Codable, Sendable {
     public var displayManagementKey: String?
     public var aliases: [String: GatewayAlias] = [:]
     public var cooldowns: [String: Date] = [:]
+    public var modelCooldowns: [String: [String: Date]]?
     public var disableCooling: Bool?
+    public var modelLevelCooling: Bool?
+    public var sessionAffinity: Bool?
+    public var sessionAffinityTTL: Int?
     public var retryAccountLimit: Int?
     public var retryRounds: Int?
     public var retryMaxInterval: Int?
+    public var catalogModels: [String: [String]]?
+    public var catalogUpdatedAt: Date?
     // nil retains HTTP-only behavior for existing vaults. An explicitly
     // configured Responses WebSocket is independent of streamed HTTP.
     public var responsesSocketCompression: Bool?
@@ -139,9 +145,30 @@ public struct GatewayImage: Codable, Sendable {
     static func supportsRetry(rounds: Int, disableCooling: Bool?, activeOverrides: [Bool?]) -> Bool {
         supportedRetryRounds.contains(rounds) && (rounds == 0 || (disableCooling == true && !activeOverrides.contains(false)))
     }
+    public static let defaultSessionAffinityTTL = 3600
+    public var isSessionAffinityEnabled: Bool { sessionAffinity ?? true }
+    public var effectiveSessionAffinityTTL: Int { sessionAffinityTTL ?? Self.defaultSessionAffinityTTL }
+    public var isModelLevelCoolingEnabled: Bool { modelLevelCooling ?? true }
+    public func isCoolingDown(_ account: GatewayAccount, model: String, now: Date = Date()) -> Bool {
+        if account.disableCooling ?? disableCooling ?? false { return false }
+        if (cooldowns[account.id] ?? .distantPast) > now { return true }
+        if (modelCooldowns?[account.id]?[model] ?? .distantPast) > now { return true }
+        return false
+    }
+    public mutating func clearCooldowns(for accountID: String) {
+        if accountID == "*" {
+            cooldowns.removeAll()
+            modelCooldowns = nil
+            return
+        }
+        cooldowns[accountID] = nil
+        modelCooldowns?[accountID] = nil
+        if modelCooldowns?.isEmpty == true { modelCooldowns = nil }
+    }
     public func validate() throws {
         guard Self.supportsRetry(rounds: retryRounds ?? 0, disableCooling: disableCooling,
                                  activeOverrides: accounts.filter(\.enabled).map(\.disableCooling)),
+              (60...86400).contains(sessionAffinityTTL ?? Self.defaultSessionAffinityTTL),
               (retryMaxInterval ?? 0) >= 0, http.maxBodyBytes >= 0, http.compressionMinBytes >= 0 else { throw GatewayError.unsupported }
         guard schema == 1, (0...65535).contains(port), !instance.isEmpty, !management.isEmpty, (retryAccountLimit ?? 0) >= 0,
               Set(accounts.map(\.id)).count == accounts.count, Set(accounts.map(\.index)).count == accounts.count,

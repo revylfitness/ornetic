@@ -248,7 +248,11 @@ enum ResponsesSocket {
                 var downstream=Reader(input,deflate:compressed,fromClient:true)
                 guard let first=try await downstream.next() else { return }
                 let start=try Turn(first,app:app,key:key,previous:nil,defaultModel:nil)
-                guard let account=await app.pool.next(start.image,operation:.responses,model:start.model,client:start.client,excluding:[]),
+                let wsHeaders = Dictionary(head.headers.map { ($0.name, $0.value) }, uniquingKeysWith: { first, _ in first })
+                let wsSession = GatewayOperation.sessionKey(headers: wsHeaders, body: start.object, clientID: start.client.id, operation: .responses)
+                let wsUtil = start.image.policy == .leastUsed ? await app.quotaScores.current(vault: app.vault) : [:]
+                guard let account=await app.pool.next(start.image,operation:.responses,model:start.model,client:start.client,excluding:[],
+                                                      sessionKey:wsSession,utilization:wsUtil),
                       account.provider == .codex || account.provider == .openai else { throw GatewayError.unsupported }
                 if account.websockets != true {
                     try await httpConversation(start:start,account:account,key:key,head:head,downstream:&downstream,out:out,compressed:compressed,app:app)
@@ -272,7 +276,7 @@ enum ResponsesSocket {
                             turn=try Turn(data,app:app,key:key,previous:id,defaultModel:turn.requested)
                             guard turn.object["generate"] != false, turn.client==start.client, turn.model==start.model, turn.image.accounts.contains(account),
                                   turn.image.grants[account.id]==grant, (grant.expires ?? .distantFuture)>Date(),
-                                  (account.disableCooling ?? turn.image.disableCooling ?? false) || (turn.image.cooldowns[account.id] ?? .distantPast)<=Date(),
+                                  !turn.image.isCoolingDown(account, model: turn.model),
                                   turn.image.responsesSocketCompression==start.image.responsesSocketCompression else { throw GatewayError.conflict }
                         }
                     }

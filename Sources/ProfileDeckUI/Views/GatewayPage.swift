@@ -122,8 +122,8 @@ import GatewayCore
                                                 .font(.caption)
                                                 .foregroundStyle(.secondary)
                                         }
-                                        if let until = state.cooldowns[account.id], until > Date() {
-                                            CooldownBadge(until: until) {
+                                        if let pause = CooldownBadge.summary(accountUntil: state.cooldowns[account.id], modelCooldowns: state.modelCooldowns[account.id]) {
+                                            CooldownBadge(text: pause) {
                                                 Task { _ = await run(.init(.resetCooldown, revision: state.revision, fields: ["id": account.id])) }
                                             }
                                         }
@@ -349,6 +349,8 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
     @State private var showAdvancedOAuth=false
     @State private var showManualCallback=false
     @State private var refreshingQuotas=false
+    @State private var refreshingModels=false
+    @State private var newKeyPin=""
     @State private var remoteMode=false
     @State private var profileMode=false
     @State private var adding=false
@@ -379,7 +381,7 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
                 if !note.isEmpty { Section { Text(note).foregroundStyle(.secondary).textSelection(.enabled) } }
             }.formStyle(.grouped)
         }.frame(width:560,height:560)
-        .onChange(of:which){_,next in note="";name=next == .clients && appChoice != "Other app" ? appChoice:"";secret="";callback="";adding=false;authorizing=false;replaceAccountID=nil;showAdvancedOAuth=false;showManualCallback=false }
+        .onChange(of:which){_,next in note="";name=next == .clients && appChoice != "Other app" ? appChoice:"";newKeyPin="";secret="";callback="";adding=false;authorizing=false;replaceAccountID=nil;showAdvancedOAuth=false;showManualCallback=false }
         .onChange(of:state.signInPending){wasPending,isPending in
             if authorizing && wasPending && !isPending {
                 authorizing = false
@@ -466,15 +468,61 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
         }
     }
     var clients:some View {
-        Group {
+        let names = GatewayUsageSummary.accountDisplayNames(state.accounts)
+        return Group {
             Section("Model client keys") {
                 if state.clients.isEmpty {Text("No model client keys yet.").foregroundStyle(.secondary)}
                 ForEach(state.clients){ c in
-                    HStack { VStack(alignment:.leading){Text(c.name);Text(c.enabled ? (c.consumers.isEmpty ? "Existing consumers unknown" : c.consumers.joined(separator:", ")) : "Revoked").font(.caption).foregroundStyle(.secondary)};Spacer()
-                        if c.enabled {Button("Copy"){invoke(.revealKey,["id":c.id],copy:true)};Button("Revoke…"){removal=c.id}} }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(c.name)
+                                let base = c.enabled ? (c.consumers.isEmpty ? "Existing consumers unknown" : c.consumers.joined(separator: ", ")) : "Revoked"
+                                let pinNote = c.pinnedAccount.map { "Pinned to \(names[$0] ?? $0)" }
+                                Text([base, pinNote].compactMap { $0 }.joined(separator: " · "))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if c.enabled {
+                                Button("Copy") { invoke(.revealKey, ["id": c.id], copy: true) }
+                                Button("Revoke…") { removal = c.id }
+                            }
+                        }
+                        if c.enabled && !state.accounts.isEmpty {
+                            Picker("Account", selection: Binding(
+                                get: { c.pinnedAccount ?? "" },
+                                set: { invoke(.updateClient, ["id": c.id, "pin": $0]) }
+                            )) {
+                                Text("Any eligible account").tag("")
+                                ForEach(state.accounts) { a in
+                                    Text(names[a.id] ?? a.name).tag(a.id)
+                                }
+                            }
+                            .controlSize(.small)
+                            .disabled(busy)
+                        }
+                    }
+                    .padding(.vertical, 2)
                 }
             }
-            Section("Issue a key") { TextField("App name",text:$name);Button("Create and Copy Key"){invoke(.issueKey,["name":name],copy:true)}.disabled(!state.configured || name.isEmpty || busy) }
+            Section("Issue a key") {
+                TextField("App name", text: $name)
+                if !state.accounts.isEmpty {
+                    Picker("Pin to account", selection: $newKeyPin) {
+                        Text("Any eligible account").tag("")
+                        ForEach(state.accounts) { a in
+                            Text(names[a.id] ?? a.name).tag(a.id)
+                        }
+                    }
+                }
+                Button("Create and Copy Key") {
+                    var f = ["name": name]
+                    if !newKeyPin.isEmpty { f["pin"] = newKeyPin }
+                    newKeyPin = ""
+                    invoke(.issueKey, f, copy: true)
+                }.disabled(!state.configured || name.isEmpty || busy)
+            }
         }
     }
     private var panelQuotasByID: [String: AccountQuota] {
@@ -490,10 +538,7 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
                             VStack(alignment:.leading,spacing:2){
                                 Text(a.name)
                                 HStack(spacing:6) {
-                                    Text(a.provider.title)
-                                    if let plan = panelQuotasByID[a.id]?.plan ?? a.plan, !plan.isEmpty {
-                                        Text("· \(plan.capitalized)")
-                                    }
+                                    Text(accountSubtitle(a))
                                 }.font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -520,13 +565,16 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
                             Toggle("Enabled",isOn:Binding(get:{a.enabled},set:{invoke(.enableAccount,["id":a.id,"enabled":String($0)])})).labelsHidden().accessibilityLabel("Enable "+a.name)
                             Button(role:.destructive){removal=a.id} label:{Image(systemName:"minus.circle")}.accessibilityLabel("Remove "+a.name)
                         }
-                        if let until = state.cooldowns[a.id], until > Date() {
-                            CooldownBadge(until: until) {
+                        if let pause = CooldownBadge.summary(accountUntil: state.cooldowns[a.id], modelCooldowns: state.modelCooldowns[a.id]) {
+                            CooldownBadge(text: pause) {
                                 invoke(.resetCooldown, ["id": a.id])
                             }
                         }
                         if a.enabled, let quota = panelQuotasByID[a.id] {
                             QuotaBarsView(quota: quota)
+                        }
+                        AccountRoutingEditor(account: a, busy: busy) { fields in
+                            invoke(.updateAccount, fields)
                         }
                     }
                     .padding(.vertical, 2)
@@ -606,16 +654,105 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
         GatewayActivityDashboard(state: state, filter: $filter)
     }
     var settings:some View {
-        Group {
+        let canRetryRounds = (state.disableCooling == true) && !state.accounts.contains { $0.enabled && $0.disableCooling == false }
+        return Group {
             Section("Service") {
                 Toggle("Start Local API at login",isOn:Binding(get:{state.atLogin},set:{invoke(.configure,["atLogin":String($0)])}))
                 Toggle("Collect request activity",isOn:Binding(get:{state.usage},set:{invoke(.configure,["usage":String($0)])}))
-                Toggle("Pause rate-limited accounts",isOn:Binding(get:{!(state.disableCooling ?? false)},set:{invoke(.configure,["disableCooling":String(!$0)])}))
                 HStack{TextField("Loopback port",text:$port);Button("Save"){invoke(.configure,["port":port])}}
                 if state.runningPort != nil && state.runningPort != state.port {Text("Stop and start the service to apply the saved port.")}
+            }.disabled(!state.configured)
+            Section {
                 Picker("Account routing",selection:Binding(get:{state.policy},set:{invoke(.configure,["policy":$0.rawValue])})) {
-                    Text("Round robin").tag(RoutingPolicy.roundRobin);Text("First available").tag(RoutingPolicy.firstAvailable);Text("Weighted").tag(RoutingPolicy.weighted)
+                    Text("Round robin").tag(RoutingPolicy.roundRobin)
+                    Text("First available").tag(RoutingPolicy.firstAvailable)
+                    Text("Weighted").tag(RoutingPolicy.weighted)
+                    Text("Least used").tag(RoutingPolicy.leastUsed)
                 }
+                Toggle("Keep conversations on one account", isOn: Binding(
+                    get: { state.sessionAffinity },
+                    set: { invoke(.configure, ["sessionAffinity": String($0)]) }
+                ))
+                if state.sessionAffinity {
+                    Picker("Session timeout", selection: Binding(
+                        get: { state.sessionAffinityTTL },
+                        set: { invoke(.configure, ["sessionAffinityTTL": String($0)]) }
+                    )) {
+                        Text("15 minutes").tag(900)
+                        Text("30 minutes").tag(1800)
+                        Text("1 hour").tag(3600)
+                        Text("4 hours").tag(14400)
+                        if ![900, 1800, 3600, 14400].contains(state.sessionAffinityTTL) {
+                            Text("\(max(1, state.sessionAffinityTTL / 60)) minutes").tag(state.sessionAffinityTTL)
+                        }
+                    }
+                }
+                Toggle("Pause rate-limited accounts",isOn:Binding(get:{!(state.disableCooling ?? false)},set:{invoke(.configure,["disableCooling":String(!$0)])}))
+                if !(state.disableCooling ?? false) {
+                    Toggle("Cool down per model", isOn: Binding(
+                        get: { state.modelLevelCooling },
+                        set: { invoke(.configure, ["modelLevelCooling": String($0)]) }
+                    ))
+                }
+                DisclosureGroup("Advanced retry limits") {
+                    Stepper(value: Binding(
+                        get: { state.retryAccountLimit },
+                        set: { invoke(.configure, ["retryAccountLimit": String($0)]) }
+                    ), in: 0...20) {
+                        HStack {
+                            Text("Max accounts per request")
+                            Spacer()
+                            Text(state.retryAccountLimit == 0 ? "All" : "\(state.retryAccountLimit)")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                    Stepper(value: Binding(
+                        get: { state.retryRounds },
+                        set: { invoke(.configure, ["retryRounds": String($0)]) }
+                    ), in: 0...3) {
+                        HStack {
+                            Text("Retry rounds")
+                            Spacer()
+                            Text("\(state.retryRounds)")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                    .disabled(!canRetryRounds)
+                    if !canRetryRounds {
+                        Text("Turn off “Pause rate-limited accounts” (and any per-account cooldown override) to enable extra retry rounds.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("Routing & failover")
+            } footer: {
+                Text("Transient server errors (408, 5xx, 529) and rate limits automatically fail over to the next eligible account.")
+            }.disabled(!state.configured)
+            Section {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(catalogSummary)
+                        if let updated = state.catalogUpdatedAt {
+                            Text("Updated \(updated.formatted(date: .abbreviated, time: .shortened)).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if refreshingModels {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button("Refresh Models") { refreshModelCatalog() }
+                            .disabled(!state.configured || busy)
+                    }
+                }
+            } header: {
+                Text("Model catalog")
+            } footer: {
+                Text("Fetches live Claude and Codex model lists and updates Codex’s local model catalog after saving a backup.")
             }.disabled(!state.configured)
             Section {Button("Manage Other Instances…"){which = .instances}}
             Section("Model aliases"){
@@ -706,6 +843,23 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
         callback = ""
         invoke(.cancelSignIn, [:])
     }
+    private var catalogSummary: String {
+        var parts: [String] = []
+        if let c = state.catalogCounts[GatewayProvider.claude.rawValue] { parts.append("\(c) Claude") }
+        if let o = state.catalogCounts[GatewayProvider.codex.rawValue] { parts.append("\(o) Codex") }
+        return parts.isEmpty ? "Using built-in model lists" : parts.joined(separator: " · ") + " models"
+    }
+    private func accountSubtitle(_ a: GatewayAccount) -> String {
+        var parts = [a.provider.title]
+        if let plan = panelQuotasByID[a.id]?.plan ?? a.plan, !plan.isEmpty {
+            parts.append(plan.capitalized)
+        }
+        if a.tier > 0 { parts.append("Tier \(a.tier)") }
+        if a.weight != 1 { parts.append("Weight \(a.weight)") }
+        if a.provider == .codex, a.websockets == true { parts.append("WebSocket") }
+        if let models = a.models, !models.isEmpty { parts.append("\(models.count) models") }
+        return parts.joined(separator: " · ")
+    }
     private func refreshPanelQuotas() {
         guard !refreshingQuotas else { return }
         refreshingQuotas = true
@@ -715,10 +869,112 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
             refreshingQuotas = false
         }
     }
+    private func refreshModelCatalog() {
+        guard !refreshingModels else { return }
+        refreshingModels = true
+        Task {
+            let r = await send(.init(.refreshModels, fields: ["syncCodex": "true"]))
+            note = r.error ?? r.message ?? "Model catalog refreshed."
+            refreshingModels = false
+        }
+    }
     func copyRow(_ label:String,_ value:String)->some View { HStack{Text(label);Spacer();Text(value.isEmpty ? "Not available" : value).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(2);if !value.isEmpty{ Button {copyText(value)} label:{Image(systemName:"doc.on.doc")}.buttonStyle(.borderless).accessibilityLabel("Copy "+label) }} }
     func copyText(_ v:String){let p=NSPasteboard.general;p.clearContents();p.setString(v,forType:.string)}
     func invoke(_ verb:ControlVerb,_ fields:[String:String],copy:Bool=false){
         guard !busy else{return};busy=true
         Task {let r=await send(.init(verb,revision:state.revision,fields:fields));if copy,let v=r.value {copyText(v);note="Copied."}else{note=r.error ?? r.message ?? "Saved."};busy=false}
+    }
+}
+
+@MainActor private struct AccountRoutingEditor: View {
+    let account: GatewayAccount
+    let busy: Bool
+    let onSave: ([String: String]) -> Void
+    @State private var expanded = false
+    @State private var modelsDraft = ""
+
+    private var savedModelsText: String {
+        (account.models ?? []).joined(separator: ", ")
+    }
+
+    private var coolingTag: String {
+        switch account.disableCooling {
+        case nil: "default"
+        case true: "true"
+        case false: "false"
+        }
+    }
+
+    private var wsTag: String {
+        switch account.websockets {
+        case nil: "default"
+        case true: "true"
+        case false: "false"
+        }
+    }
+
+    var body: some View {
+        DisclosureGroup("Routing", isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                Stepper(value: Binding(
+                    get: { account.tier },
+                    set: { onSave(["id": account.id, "tier": String($0)]) }
+                ), in: 0...100) {
+                    HStack {
+                        Text("Priority tier")
+                        Spacer()
+                        Text("\(account.tier)").foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                Stepper(value: Binding(
+                    get: { account.weight },
+                    set: { onSave(["id": account.id, "weight": String($0)]) }
+                ), in: 1...100) {
+                    HStack {
+                        Text("Weight")
+                        Spacer()
+                        Text("\(account.weight)").foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                Picker("Rate-limit cooldown", selection: Binding(
+                    get: { coolingTag },
+                    set: { onSave(["id": account.id, "disableCooling": $0]) }
+                )) {
+                    Text("Use default").tag("default")
+                    Text("Pause on limit").tag("false")
+                    Text("Never pause").tag("true")
+                }
+                if account.provider == .codex {
+                    Picker("Upstream transport", selection: Binding(
+                        get: { wsTag },
+                        set: { onSave(["id": account.id, "websockets": $0]) }
+                    )) {
+                        Text("Default (HTTP)").tag("default")
+                        Text("WebSocket").tag("true")
+                        Text("HTTP only").tag("false")
+                    }
+                }
+                HStack(spacing: 8) {
+                    TextField("Allowed models (empty = all)", text: $modelsDraft)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Save") {
+                        onSave(["id": account.id, "models": modelsDraft])
+                    }
+                    .controlSize(.small)
+                    .disabled(busy || modelsDraft == savedModelsText)
+                }
+                Text("Higher priority tiers run first. Weight applies when routing is set to Weighted.")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .font(.caption)
+            .foregroundStyle(.primary)
+            .padding(.top, 4)
+            .disabled(busy)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .onAppear { modelsDraft = savedModelsText }
+        .onChange(of: account.models) { _, _ in modelsDraft = savedModelsText }
     }
 }

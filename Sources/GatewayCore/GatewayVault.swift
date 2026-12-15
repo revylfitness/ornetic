@@ -69,6 +69,18 @@ public struct GatewayVault: Sendable {
         return Self(root: GatewayDisk.liveRoot, isolated:false, suppliedKey:SymmetricKey(data:k))
     }
     public var exists: Bool { FileManager.default.fileExists(atPath: root.appendingPathComponent("state.sealed").path) }
+    public var quotaCacheURL: URL { root.appendingPathComponent("quota-cache.sealed") }
+    public func saveQuotas(_ quotas: [AccountQuota]) {
+        guard exists, let raw = try? JSONEncoder().encode(quotas),
+              let sealed = try? seal(raw, purpose: "gateway-quotas-v1") else { return }
+        try? GatewayDisk.write(sealed, to: quotaCacheURL)
+    }
+    public func loadQuotas() -> [AccountQuota] {
+        guard exists, let data = try? GatewayDisk.read(quotaCacheURL, max: 2 << 20),
+              let raw = try? unseal(data, purpose: "gateway-quotas-v1"),
+              let quotas = try? JSONDecoder().decode([AccountQuota].self, from: raw) else { return [] }
+        return quotas
+    }
 
     /// Suppress legacy file-based Keychain password dialogs in headless helper processes.
     public static func disallowKeychainInteraction() {

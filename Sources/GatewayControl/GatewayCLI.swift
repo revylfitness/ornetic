@@ -5,6 +5,7 @@ public enum GatewayCLI {
         let state:String, session:String
         let configured:Bool, atLogin:Bool
         let port:Int, runningPort:Int?, generation:String?, instance:String?
+        let policy:String, sessionAffinity:Bool, modelLevelCooling:Bool
         let accounts:Int, modelKeys:Int
     }
     public static func run(_ args:[String]) async -> Int32 {
@@ -14,7 +15,9 @@ public enum GatewayCLI {
                 print(r.error==GatewayError.locked.rawValue ? #"{"state":"locked"}"# : #"{"state":"unavailable"}"#);return 1
             }
             let value=Status(state:s.state,session:GatewayPlatform.sessionEpoch,configured:s.configured,atLogin:s.atLogin,
-                port:s.port,runningPort:s.runningPort,generation:s.generation,instance:s.instance,accounts:s.accounts.count,modelKeys:s.clients.count)
+                port:s.port,runningPort:s.runningPort,generation:s.generation,instance:s.instance,
+                policy:s.policy.rawValue,sessionAffinity:s.sessionAffinity,modelLevelCooling:s.modelLevelCooling,
+                accounts:s.accounts.count,modelKeys:s.clients.count)
             guard let data=try? JSONEncoder().encode(value) else {return 1}
             print(String(decoding:data,as:UTF8.self));return 0
         }
@@ -50,6 +53,13 @@ public enum GatewayCLI {
                 if let until = s.cooldowns[a.id], until > Date() {
                     print("  cooldown: until \(rel.localizedString(for: until, relativeTo: Date()))")
                 }
+                if let perModel = s.modelCooldowns[a.id] {
+                    for model in perModel.keys.sorted() {
+                        if let until = perModel[model], until > Date() {
+                            print("  cooldown (\(model)): until \(rel.localizedString(for: until, relativeTo: Date()))")
+                        }
+                    }
+                }
                 if let q = byID[a.id] {
                     if let err = q.error, q.windows.isEmpty {
                         print("  error: \(err)")
@@ -79,7 +89,13 @@ public enum GatewayCLI {
             }
             return 0
         }
-        guard args.count == 1, let v=ControlVerb(rawValue:args[0]), [.status,.start,.stop,.restore].contains(v) else { print("Usage: pdctl gateway status | quotas | inspect | import [--port N] | start | stop | restore");return 2 }
+        if args == ["models"] {
+            let r = await GatewayClientConnection.perform(.init(.refreshModels, fields: ["syncCodex": "true"]))
+            if let error = r.error { print(error); return 1 }
+            if let m = r.message { print(m) }
+            return 0
+        }
+        guard args.count == 1, let v=ControlVerb(rawValue:args[0]), [.status,.start,.stop,.restore].contains(v) else { print("Usage: pdctl gateway status | quotas | models | inspect | import [--port N] | start | stop | restore");return 2 }
         let r=await GatewayClientConnection.perform(.init(v))
         if let error=r.error {print(error);return 1}
         if let s=r.snapshot {print("Local API: \(s.state)");if let port=s.runningPort{print("Listening on http://127.0.0.1:\(port)")}}

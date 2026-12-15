@@ -1,7 +1,11 @@
 import XCTest
 import Foundation
+import AsyncHTTPClient
+import NIOHTTP1
+import NIOCore
 import GatewayCore
 import GatewayControl
+import ProfileKit
 @testable import GatewayRuntime
 
 final class GatewayCoreTests: XCTestCase {
@@ -292,6 +296,210 @@ extension GatewayCoreTests {
         XCTAssertTrue(String(decoding: goodBody, as: UTF8.self).contains("Sign-in complete"))
         await fulfillment(of: [exp], timeout: 3)
         XCTAssertEqual(try challenge.code(in: XCTUnwrap(box.get())), "abc123")
+    }
+
+    func testSessionAffinityAndLeastUsedRoutingAndQuotaCache() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ornetic-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vault = try GatewayVault.rehearsal(root)
+        _ = try vault.bootstrap(port: 0)
+
+        // Session key extraction across Claude and Codex formats
+        let k1 = GatewayOperation.sessionKey(headers: ["X-Claude-Code-Session-Id": "sess-1"], body: [:], clientID: "c", operation: .messages)
+        let k2 = GatewayOperation.sessionKey(headers: [:], body: ["metadata": ["user_id": "user_abc_account_123_session_sess-1"]], clientID: "c", operation: .countTokens)
+        let k3 = GatewayOperation.sessionKey(headers: [:], body: ["metadata": ["user_id": #"{"device_id":"d","session_id":"sess-1"}"#]], clientID: "c", operation: .messages)
+        XCTAssertNotNil(k1)
+        XCTAssertEqual(k1, k2)
+        XCTAssertEqual(k1, k3)
+        let kCodex = GatewayOperation.sessionKey(headers: ["conversation_id": "sess-1"], body: [:], clientID: "c", operation: .responses)
+        XCTAssertNotNil(kCodex)
+        XCTAssertNotEqual(k1, kCodex)
+        XCTAssertNil(GatewayOperation.sessionKey(headers: [:], body: [:], clientID: "c", operation: .messages))
+
+        var img = try vault.read()
+        img.policy = .roundRobin
+        img.sessionAffinity = true
+        img.sessionAffinityTTL = 300
+        let client = GatewayClient(name: "app", consumers: ["app"], key: "k")
+        for id in ["a", "b", "c"] {
+            img.accounts.append(GatewayAccount(id: id, index: id, name: id, provider: .claude, models: nil))
+            img.grants[id] = .init(.oauth, token: "tok-\(id)")
+        }
+        let pool = GatewayPool()
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+        // Sticky within TTL
+        let first = await pool.next(img, operation: .messages, model: "claude-opus-5-5", client: client, excluding: [], sessionKey: k1, now: t0)
+        let second = await pool.next(img, operation: .messages, model: "claude-opus-5-5", client: client, excluding: [], sessionKey: k1, now: t0.addingTimeInterval(60))
+        XCTAssertEqual(first?.id, "a")
+        XCTAssertEqual(second?.id, "a")
+
+        // Rebinds when excluded (failover)
+        let failedOver = await pool.next(img, operation: .messages, model: "claude-opus-5-5", client: client, excluding: ["a"], sessionKey: k1, now: t0.addingTimeInterval(61))
+        XCTAssertEqual(failedOver?.id, "b")
+        let afterFailover = await pool.next(img, operation: .messages, model: "claude-opus-5-5", client: client, excluding: [], sessionKey: k1, now: t0.addingTimeInterval(62))
+        XCTAssertEqual(afterFailover?.id, "b")
+
+        // Model-level cooldown blocks only the cooled model and rebinds the session for that model
+        img.modelLevelCooling = true
+        img.modelCooldowns = ["b": ["claude-opus-5-5": t0.addingTimeInterval(600)]]
+        XCTAssertTrue(img.isCoolingDown(img.accounts[1], model: "claude-opus-5-5", now: t0))
+        XCTAssertFalse(img.isCoolingDown(img.accounts[1], model: "claude-sonnet-5-5", now: t0))
+        let sonnet = await pool.next(img, operation: .messages, model: "claude-sonnet-5-5", client: client, excluding: [], sessionKey: k1, now: t0.addingTimeInterval(63))
+        XCTAssertEqual(sonnet?.id, "b")
+        let opus = await pool.next(img, operation: .messages, model: "claude-opus-5-5", client: client, excluding: [], sessionKey: k1, now: t0.addingTimeInterval(64))
+        XCTAssertNotEqual(opus?.id, "b")
+
+        // Disabling session affinity returns to round-robin
+        img.sessionAffinity = false
+        img.modelCooldowns = nil
+        let r1 = await pool.next(img, operation: .messages, model: "m", client: client, excluding: [], sessionKey: k1, now: t0)
+        let r2 = await pool.next(img, operation: .messages, model: "m", client: client, excluding: [], sessionKey: k1, now: t0)
+        XCTAssertNotEqual(r1?.id, r2?.id)
+
+        // Least-used routing picks the lowest utilization and ignores stale entries
+        let quotas = [
+            AccountQuota(id: "a", provider: .claude, windows: [QuotaWindow(id: "5h", label: "5-hour", usedPercent: 80)], fetchedAt: t0),
+            AccountQuota(id: "b", provider: .claude, windows: [QuotaWindow(id: "5h", label: "5-hour", usedPercent: 12)], fetchedAt: t0),
+            AccountQuota(id: "c", provider: .claude, windows: [QuotaWindow(id: "5h", label: "5-hour", usedPercent: 5)], fetchedAt: t0.addingTimeInterval(-3600)),
+        ]
+        vault.saveQuotas(quotas)
+        let loaded = vault.loadQuotas()
+        XCTAssertEqual(loaded.count, 3)
+        let scores = AccountQuota.utilizationMap(from: loaded, maxAge: 1800, now: t0)
+        XCTAssertEqual(scores, ["a": 80, "b": 12])
+        img.policy = .leastUsed
+        let lu = await pool.next(img, operation: .messages, model: "m", client: client, excluding: [], utilization: ["a": 80, "b": 12, "c": 50], now: t0)
+        XCTAssertEqual(lu?.id, "b")
+
+        // Expired session rebinds cleanly
+        img.sessionAffinity = true
+        img.sessionAffinityTTL = 60
+        let kExp = GatewayOperation.sessionKey(headers: ["x-session-id": "exp"], body: [:], clientID: "c", operation: .messages)
+        let e1 = await pool.next(img, operation: .messages, model: "m", client: client, excluding: [], sessionKey: kExp, utilization: ["a": 5, "b": 90, "c": 90], now: t0)
+        XCTAssertEqual(e1?.id, "a")
+        let e2 = await pool.next(img, operation: .messages, model: "m", client: client, excluding: [], sessionKey: kExp, utilization: ["a": 95, "b": 5, "c": 90], now: t0.addingTimeInterval(120))
+        XCTAssertEqual(e2?.id, "b")
+    }
+
+    func testModelRefusalFailsOverOnTransientServerErrorsAnd529() async {
+        func makeResponse(status: HTTPResponseStatus, body: String, headers: HTTPHeaders = [:]) -> HTTPClientResponse {
+            HTTPClientResponse(status: status, headers: headers, body: .bytes(ByteBuffer(string: body)))
+        }
+        let overloaded = await ModelRefusal(
+            response: makeResponse(status: .custom(code: 529, reasonPhrase: "Overloaded"), body: #"{"error":{"message":"busy"}}"#, headers: ["retry-after": "12"]),
+            provider: .claude,
+            immediateFailover: false
+        )
+        XCTAssertTrue(overloaded.retryable)
+        XCTAssertEqual(overloaded.statusCode, 529)
+        XCTAssertEqual(overloaded.retryAfterSeconds, 12)
+        XCTAssertTrue(String(decoding: overloaded.reply.body, as: UTF8.self).contains("overloaded_error"))
+
+        let server503 = await ModelRefusal(
+            response: makeResponse(status: .serviceUnavailable, body: #"{"error":{"type":"api_error"}}"#),
+            provider: .claude,
+            immediateFailover: false
+        )
+        XCTAssertTrue(server503.retryable)
+
+        let bad400 = await ModelRefusal(
+            response: makeResponse(status: .badRequest, body: #"{"error":{"type":"invalid_request_error"}}"#),
+            provider: .claude,
+            immediateFailover: true
+        )
+        XCTAssertFalse(bad400.retryable)
+
+        let entitlement = await ModelRefusal(
+            response: makeResponse(status: .tooManyRequests, body: #"{"error":{"message":"Fast request rejected: usage credits are required"}}"#),
+            provider: .claude,
+            immediateFailover: true
+        )
+        XCTAssertFalse(entitlement.retryable)
+    }
+
+    func testModelCatalogParsingSyncAndFallback() throws {
+        let claudeRaw = Data(#"{"data":[{"id":"claude-opus-5-5"},{"id":"claude-sonnet-5-5"},{"id":"claude-opus-5-5"}]}"#.utf8)
+        XCTAssertEqual(ModelCatalogFetcher.parseClaudeModels(from: claudeRaw), ["claude-opus-5-5", "claude-sonnet-5-5"])
+
+        let codexRaw = Data(#"{"models":[{"slug":"gpt-6.4-new","display_name":"gpt-6.4-new"},{"slug":"gpt-6.3-astra","display_name":"gpt-6.3-astra-updated"}]}"#.utf8)
+        XCTAssertEqual(ModelCatalogFetcher.parseCodexModelIDs(from: codexRaw), ["gpt-6.4-new", "gpt-6.3-astra"])
+
+        let defaultAccount = GatewayAccount(id: "o", index: "o", name: "o", provider: .codex, models: nil)
+        XCTAssertEqual(GatewayApplication.reportedModels(for: defaultAccount, catalog: ["codex": ["gpt-6.4-new"]]), ["gpt-6.4-new"])
+        XCTAssertTrue(GatewayApplication.defaultCodexModels.contains("gpt-6.3-astra"))
+
+        let explicitAccount = GatewayAccount(id: "o2", index: "o2", name: "o2", provider: .codex, models: ["gpt-6.1-sol"])
+        XCTAssertEqual(GatewayApplication.reportedModels(for: explicitAccount, catalog: ["codex": ["gpt-6.4-new"]]), ["gpt-6.1-sol"])
+
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("ornetic-codex-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try Data("model_catalog_json = \"cpa-gui-model-catalog.json\"\n".utf8).write(to: home.appendingPathComponent("config.toml"))
+        let existing = Data(#"{"models":[{"slug":"gpt-6.3-astra","display_name":"old"},{"slug":"claude-opus-5-5","display_name":"claude"}]}"#.utf8)
+        let catalogURL = home.appendingPathComponent("cpa-gui-model-catalog.json")
+        try existing.write(to: catalogURL)
+
+        let outcome = ModelCatalogFetcher.syncCodexCatalog(rawCodexData: codexRaw, codexHome: home)
+        XCTAssertEqual(outcome, .synced(path: catalogURL.path, added: 1, total: 3))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: catalogURL.path + ".bak"))
+        let merged = try Data(contentsOf: catalogURL)
+        XCTAssertEqual(ModelCatalogFetcher.parseCodexModelIDs(from: merged), ["gpt-6.4-new", "gpt-6.3-astra", "claude-opus-5-5"])
+
+        // Rejects paths escaping codexHome
+        try Data("model_catalog_json = \"../escape.json\"\n".utf8).write(to: home.appendingPathComponent("config.toml"))
+        XCTAssertNil(ModelCatalogFetcher.resolveCodexCatalogURL(codexHome: home))
+    }
+
+    func testEditorUpdatesAccountRoutingClientPinAndCooldowns() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ornetic-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vault = try GatewayVault.rehearsal(root)
+        var s = try vault.bootstrap(port: 0)
+        s = try vault.change(s.revision) { img in
+            img.disableCooling = true
+            img.retryRounds = 3
+            let a = GatewayAccount(id: "codex-1", index: "i1", name: "Codex", provider: .codex, models: nil)
+            img.accounts.append(a)
+            img.grants[a.id] = .init(.oauth, token: "tok")
+            img.modelCooldowns = [a.id: ["gpt-6.3-astra": Date().addingTimeInterval(300)]]
+        }
+
+        // Snapshot exposes active model cooldowns and clears them via resetCooldown
+        XCTAssertEqual(ControlSnapshot(image: s).modelCooldowns["codex-1"]?.count, 1)
+        _ = try GatewayEditor.edit(.init(.resetCooldown, revision: s.revision, fields: ["id": "codex-1"]), vault: vault)
+        s = try vault.read()
+        XCTAssertNil(s.modelCooldowns)
+
+        // Update per-account routing controls
+        _ = try GatewayEditor.edit(.init(.updateAccount, revision: s.revision, fields: [
+            "id": "codex-1", "tier": "10", "weight": "4", "websockets": "true", "models": "gpt-6.3-astra, gpt-6.1-sol"
+        ]), vault: vault)
+        s = try vault.read()
+        XCTAssertEqual(s.accounts[0].tier, 10)
+        XCTAssertEqual(s.accounts[0].weight, 4)
+        XCTAssertEqual(s.accounts[0].websockets, true)
+        XCTAssertEqual(s.accounts[0].models, ["gpt-6.3-astra", "gpt-6.1-sol"])
+
+        // Turning cooldown back on automatically resets retryRounds so validation succeeds
+        _ = try GatewayEditor.edit(.init(.configure, revision: s.revision, fields: [
+            "disableCooling": "false", "modelLevelCooling": "true", "sessionAffinity": "false", "sessionAffinityTTL": "1800", "retryAccountLimit": "2", "policy": "leastUsed"
+        ]), vault: vault)
+        s = try vault.read()
+        XCTAssertEqual(s.disableCooling, false)
+        XCTAssertEqual(s.retryRounds, 0)
+        XCTAssertEqual(s.sessionAffinity, false)
+        XCTAssertEqual(s.sessionAffinityTTL, 1800)
+        XCTAssertEqual(s.retryAccountLimit, 2)
+        XCTAssertEqual(s.policy, .leastUsed)
+
+        // Issue key with pin and update/clear pin
+        _ = try GatewayEditor.edit(.init(.issueKey, revision: s.revision, fields: ["name": "Codex CLI", "pin": "codex-1"]), vault: vault)
+        s = try vault.read()
+        let keyID = try XCTUnwrap(s.clients.first?.id)
+        XCTAssertEqual(ControlSnapshot(image: s).clients.first?.pinnedAccount, "codex-1")
+        _ = try GatewayEditor.edit(.init(.updateClient, revision: s.revision, fields: ["id": keyID, "pin": ""]), vault: vault)
+        XCTAssertNil(try vault.read().clients.first?.pinnedAccount)
     }
 }
 

@@ -8,7 +8,7 @@ public struct V8Document:Sendable {
     public init(_ image:GatewayImage) throws {
         if let raw=image.configurationYAML {yaml=raw;value=try Self.parse(raw)}
         else {
-            let routing:String=switch image.policy {case .roundRobin:"round-robin";case .firstAvailable:"fill-first";case .weighted:"weighted-round-robin"}
+            let routing:String=switch image.policy {case .roundRobin:"round-robin";case .firstAvailable:"fill-first";case .weighted:"weighted-round-robin";case .leastUsed:"least-used"}
             var server = image.http.fields
             server["server-id"] = .string(image.instance); server["host"] = "127.0.0.1"; server["port"] = .int(Int64(image.port))
             var fields: [String:JSONValue]=["config-version":8,"server":.object(server),
@@ -35,7 +35,7 @@ public struct V8Document:Sendable {
               let route=root["routing"]?.objectValue,Set(route.keys).isSubset(of:["strategy","cooldown","retry"]),let strategy=route["strategy"]?.stringValue,
               let obs=root["observability"]?.objectValue,Set(obs.keys)==["usage"],let usage=obs["usage"]?.objectValue,Set(usage.keys)==["usage-statistics-enabled"],
               let collects=usage["usage-statistics-enabled"]?.boolValue else {throw GatewayError.unsupported}
-        switch strategy {case "round-robin":s.policy = .roundRobin;case "fill-first":s.policy = .firstAvailable;case "weighted-round-robin":s.policy = .weighted;default:throw GatewayError.unsupported}
+        switch strategy {case "round-robin":s.policy = .roundRobin;case "fill-first":s.policy = .firstAvailable;case "weighted-round-robin":s.policy = .weighted;case "least-used":s.policy = .leastUsed;default:throw GatewayError.unsupported}
         if let upstream = root["upstream"] {
             guard let on=upstream["codex"]?["websocket-compression"]?.boolValue, upstream == ["codex":["websocket-compression":.bool(on)]] else {throw GatewayError.unsupported}
             s.responsesSocketCompression=on

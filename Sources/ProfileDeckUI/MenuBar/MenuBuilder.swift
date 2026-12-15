@@ -1,10 +1,22 @@
 import AppKit
 import ProfileKit
 import DeckPresenter
+import GatewayControl
+import GatewayCore
 
 /// A menu item that carries only its key. What it does is looked up when it's clicked.
 final class KeyedMenuItem: NSMenuItem {
     var key: MenuKey?
+}
+
+enum MenuGatewayAction: Hashable {
+    case open
+    case toggle
+    case refreshQuotas
+}
+
+final class GatewayMenuItem: NSMenuItem {
+    var gatewayAction: MenuGatewayAction?
 }
 
 /// Draws the menu bar's menu from a `MenuBarModel`. Pure layout: no state, nothing run.
@@ -71,6 +83,78 @@ enum MenuBuilder {
         out.append(.separator())
         add(MenuBarModel.quitTitle, key: .quit, keyEquivalent: "q")
         return out
+    }
+
+    static func gatewayItems(
+        _ state: ControlSnapshot,
+        busy: Bool,
+        fetchingQuotas: Bool,
+        target: AnyObject?,
+        action: Selector?
+    ) -> [NSMenuItem] {
+        guard state.configured else { return [] }
+        var out: [NSMenuItem] = [.sectionHeader(title: "Local API")]
+        func add(_ title: String, act: MenuGatewayAction?, subtitle: String? = nil, enabled: Bool = true,
+                 image: NSImage? = nil, indent: Int = 0, tip: String? = nil) {
+            let item = GatewayMenuItem(title: title, action: act == nil ? nil : action, keyEquivalent: "")
+            item.gatewayAction = act
+            item.target = act == nil ? nil : target
+            item.subtitle = subtitle
+            item.isEnabled = enabled && act != nil
+            item.image = image
+            item.indentationLevel = indent
+            item.toolTip = tip
+            out.append(item)
+        }
+
+        let running = state.runningPort != nil
+        let statusTitle = running ? "Running" : state.state
+        let statusSubtitle = state.runningPort.map { "http://127.0.0.1:\($0)" }
+        add(statusTitle, act: .open, subtitle: statusSubtitle, image: gatewayDot(running: running), tip: "Open Local API")
+        add(running ? "Stop Local API" : "Start Local API", act: .toggle, enabled: !busy, indent: 1)
+
+        let now = Date()
+        let quotasByID = Dictionary(uniqueKeysWithValues: state.quotas.map { ($0.id, $0) })
+        let displayNames = GatewayUsageSummary.accountDisplayNames(state.accounts)
+        let eligible = state.accounts.filter { $0.enabled && [.claude, .codex, .antigravity].contains($0.provider) }
+        let vaultIDs = Set(state.accounts.map(\.id))
+        let standalone = state.quotas.filter { !vaultIDs.contains($0.id) }
+
+        for account in eligible {
+            let pause = CooldownBadge.summary(accountUntil: state.cooldowns[account.id], modelCooldowns: state.modelCooldowns[account.id], now: now)
+            let quotaText = quotasByID[account.id].flatMap(compactQuotaLine)
+            let subtitle = [pause, quotaText].compactMap { $0 }.joined(separator: " · ")
+            guard !subtitle.isEmpty else { continue }
+            add(displayNames[account.id] ?? account.name, act: .open, subtitle: subtitle, indent: 1, tip: "Show quotas in Local API")
+        }
+        for quota in standalone {
+            guard let subtitle = compactQuotaLine(quota), !subtitle.isEmpty else { continue }
+            let name = quota.accountName ?? quota.provider.title
+            add("\(name) (\(quota.provider.title))", act: .open, subtitle: subtitle, indent: 1, tip: "Show quotas in Local API")
+        }
+
+        if !eligible.isEmpty || !standalone.isEmpty {
+            add(fetchingQuotas ? "Refreshing Quotas…" : "Refresh Quotas", act: .refreshQuotas, enabled: !fetchingQuotas, indent: 1)
+        }
+        return out
+    }
+
+    private static func compactQuotaLine(_ quota: AccountQuota) -> String? {
+        if quota.windows.isEmpty { return quota.error }
+        let parts = quota.windows.prefix(3).map { w -> String in
+            let pct = Int(w.usedPercent.rounded())
+            let short = w.label
+                .replacingOccurrences(of: "5-hour", with: "5h")
+                .replacingOccurrences(of: "7-day", with: "7d")
+            return "\(pct)% \(short)"
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private static func gatewayDot(running: Bool) -> NSImage? {
+        let color: NSColor = running ? .systemGreen : .systemGray
+        let cfg = NSImage.SymbolConfiguration(pointSize: 8, weight: .regular).applying(.init(paletteColors: [color]))
+        return NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)?.withSymbolConfiguration(cfg)
     }
 
     // MARK: Images

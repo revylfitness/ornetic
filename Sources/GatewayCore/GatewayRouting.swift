@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import ProfileKit
 
 public enum GatewayOperation: String, Sendable, Equatable {
@@ -7,6 +8,54 @@ public enum GatewayOperation: String, Sendable, Equatable {
         switch self { case .messages, .countTokens: provider == .claude
         case .responses, .compact: provider == .codex || provider == .openai
         case .completions: provider == .openai || provider == .xai }
+    }
+    public var operationFamily: String {
+        switch self {
+        case .messages, .countTokens: "claude"
+        case .responses, .compact: "responses"
+        case .completions: "completions"
+        }
+    }
+    public static func sessionKey(
+        headers: [String: String],
+        body: [String: JSONValue],
+        clientID: String,
+        operation: GatewayOperation
+    ) -> String? {
+        func clean(_ raw: String?) -> String? {
+            guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !s.isEmpty, s.utf8.count <= 512, !s.utf8.contains(0) else { return nil }
+            return s
+        }
+        var lower: [String: String] = [:]
+        lower.reserveCapacity(headers.count)
+        for (k, v) in headers { lower[k.lowercased()] = v }
+        let candidate =
+            clean(lower["x-claude-code-session-id"]) ??
+            clean(lower["anthropic-session-id"]) ??
+            clean(lower["x-session-id"]) ??
+            clean(lower["session_id"]) ??
+            clean(lower["conversation_id"]) ??
+            clean(body["prompt_cache_key"]?.stringValue) ??
+            metadataSessionID(from: body)
+        guard let candidate else { return nil }
+        let raw = "\(clientID)\0\(operation.operationFamily)\0\(candidate)"
+        return SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+    private static func metadataSessionID(from body: [String: JSONValue]) -> String? {
+        guard let userID = body["metadata"]?["user_id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !userID.isEmpty, userID.utf8.count <= 2048 else { return nil }
+        if userID.hasPrefix("{"),
+           let parsed = try? JSONValue.parse(Data(userID.utf8)).objectValue,
+           let sid = parsed["session_id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !sid.isEmpty {
+            return sid
+        }
+        if let range = userID.range(of: "_session_") {
+            let sid = String(userID[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !sid.isEmpty { return sid }
+        }
+        return nil
     }
 }
 public struct HubProxyCall: Codable, Sendable {
@@ -63,30 +112,79 @@ public enum HubOperation: Equatable, Sendable {
     }
 }
 public actor GatewayPool {
+    private struct SessionBinding {
+        let accountID: String
+        var expiresAt: Date
+    }
     private var counters: [String:Int] = [:]
+    private var sessions: [String:SessionBinding] = [:]
     public init() {}
     /// Pick at dispatch time: a full pass advances the cursor by every account actually tried.
     public func next(_ img: GatewayImage, operation: GatewayOperation, model: String, client: GatewayClient,
-                     excluding attempted: Set<String>, now: Date = Date()) -> GatewayAccount? {
+                     excluding attempted: Set<String>, sessionKey: String? = nil,
+                     utilization: [String: Double] = [:], now: Date = Date()) -> GatewayAccount? {
         if let cap = img.retryAccountLimit, cap > 0 && attempted.count >= cap { return nil }
         let all = img.accounts.filter { a in
             guard a.enabled, operation.accepts(a.provider), let grant = img.grants[a.id], (!grant.pending || img.rotations?[a.id]?.received != nil),
                   (client.pinnedAccount == nil || client.pinnedAccount == a.id),
-                  (a.disableCooling ?? img.disableCooling ?? false) || (img.cooldowns[a.id] ?? .distantPast) <= now else { return false }
+                  !img.isCoolingDown(a, model: model, now: now) else { return false }
             return a.models?.contains(model) ?? true
         }
-        for tier in Set(all.map(\.tier)).sorted(by: >) {
-            let group = all.filter { $0.tier == tier }.sorted { $0.id < $1.id }
-            guard let first = group.first(where: { !attempted.contains($0.id) }) else { continue }
-            guard img.policy != .firstAvailable, group.count > 1 else { return first }
-            let ring = group.flatMap { a in Array(repeating:a, count: img.policy == .weighted ? a.weight : 1) }
-            let key = group.map(\.id).joined(separator:"\0") + operation.rawValue + model
+        let ttl = TimeInterval(img.effectiveSessionAffinityTTL)
+        let stickyKey = img.isSessionAffinityEnabled ? sessionKey : nil
+        if let stickyKey, let binding = sessions[stickyKey] {
+            if binding.expiresAt > now, !attempted.contains(binding.accountID),
+               let bound = all.first(where: { $0.id == binding.accountID }) {
+                sessions[stickyKey] = SessionBinding(accountID: bound.id, expiresAt: now.addingTimeInterval(ttl))
+                return bound
+            }
+            if binding.expiresAt <= now {
+                sessions[stickyKey] = nil
+            }
+        }
+        func bind(_ chosen: GatewayAccount) -> GatewayAccount {
+            if let stickyKey {
+                if sessions.count > 256 {
+                    sessions = sessions.filter { $0.value.expiresAt > now }
+                }
+                sessions[stickyKey] = SessionBinding(accountID: chosen.id, expiresAt: now.addingTimeInterval(ttl))
+            }
+            return chosen
+        }
+        func pickRoundRobin(from group: [GatewayAccount], weighted: Bool) -> GatewayAccount? {
+            let ring = group.flatMap { a in Array(repeating: a, count: weighted ? a.weight : 1) }
+            let key = group.map(\.id).joined(separator: "\0") + operation.rawValue + model
             let start = (counters[key] ?? 0) % ring.count
             for offset in ring.indices {
                 let index = (start + offset) % ring.count
                 if !attempted.contains(ring[index].id) {
                     counters[key] = (index + 1) % ring.count
                     return ring[index]
+                }
+            }
+            return nil
+        }
+        for tier in Set(all.map(\.tier)).sorted(by: >) {
+            let group = all.filter { $0.tier == tier }.sorted { $0.id < $1.id }
+            let available = group.filter { !attempted.contains($0.id) }
+            guard let first = available.first else { continue }
+            guard group.count > 1 else { return bind(first) }
+            switch img.policy {
+            case .firstAvailable:
+                return bind(first)
+            case .roundRobin:
+                if let chosen = pickRoundRobin(from: group, weighted: false) { return bind(chosen) }
+            case .weighted:
+                if let chosen = pickRoundRobin(from: group, weighted: true) { return bind(chosen) }
+            case .leastUsed:
+                let known = available.compactMap { utilization[$0.id] }
+                if let minScore = known.min() {
+                    let unknownScore = minScore + 0.5
+                    let best = available.filter { (utilization[$0.id] ?? unknownScore) <= minScore + 1.0 }
+                    if best.count == 1, let only = best.first { return bind(only) }
+                    if let chosen = pickRoundRobin(from: best.isEmpty ? group : best, weighted: false) { return bind(chosen) }
+                } else if let chosen = pickRoundRobin(from: group, weighted: false) {
+                    return bind(chosen)
                 }
             }
         }

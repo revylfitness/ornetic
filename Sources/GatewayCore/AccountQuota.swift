@@ -231,6 +231,16 @@ public struct AccountQuota: Codable, Equatable, Sendable, Identifiable {
         return AccountQuota(id: accountID, provider: .antigravity, windows: windows, fetchedAt: fetchedAt)
     }
 
+    public static func utilizationMap(from quotas: [AccountQuota], maxAge: TimeInterval = 1800, now: Date = Date()) -> [String: Double] {
+        var out: [String: Double] = [:]
+        for quota in quotas {
+            guard now.timeIntervalSince(quota.fetchedAt) <= maxAge,
+                  let peak = quota.windows.map(\.usedPercent).max() else { continue }
+            out[quota.id] = peak
+        }
+        return out
+    }
+
     private static func windowLabel(seconds: Double?, fallback: String) -> String {
         guard let seconds, seconds > 0 else { return fallback }
         let hours = Int((seconds / 3600).rounded())

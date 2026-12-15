@@ -12,7 +12,7 @@ public enum GatewayClientConnection {
             connection.interruptionHandler={ once.finish(.init(error:"The background service was interrupted.")) }
             connection.invalidationHandler={ once.finish(.init(error:"The background service is unavailable. Check Login Items in System Settings.")) }
             connection.resume()
-            DispatchQueue.global().asyncAfter(deadline:.now()+([ControlVerb.finishSignIn,.renewAccount,.fetchQuotas,.readInstance,.saveInstance,.addInstance].contains(request.verb) ? 25:6)) { once.finish(.init(error:"The background service did not answer.")) }
+            DispatchQueue.global().asyncAfter(deadline:.now()+([ControlVerb.finishSignIn,.renewAccount,.fetchQuotas,.refreshModels,.readInstance,.saveInstance,.addInstance].contains(request.verb) ? 25:6)) { once.finish(.init(error:"The background service did not answer.")) }
             guard let proxy=connection.remoteObjectProxyWithErrorHandler({ _ in once.finish(.init(error:"The background service is unavailable.")) }) as? GatewayServiceIPC, let data=try? JSONEncoder().encode(request) else {once.finish(.init(error:"The service connection failed."));return}
             proxy.perform(data) { bytes in once.finish((try? JSONDecoder().decode(ControlReply.self,from:bytes)) ?? .init(error:"The service returned an unreadable reply.")) }
         }

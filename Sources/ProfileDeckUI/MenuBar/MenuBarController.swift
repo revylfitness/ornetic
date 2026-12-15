@@ -3,6 +3,8 @@ import SwiftUI
 import Observation
 import ProfileKit
 import DeckPresenter
+import GatewayControl
+import GatewayCore
 
 /// The menu bar icon and its menu. This is the only place a status item is made, and the app delegate makes one
 /// only when `MenuBarGate` allows it, so tests, the demo, `uitest` and `snapshot` never get one.
@@ -17,7 +19,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let menu = NSMenu()
     private var isOpen = false
     private var built: MenuBarModel?
+    private var builtGatewayKey: String?
     private var shownDot: Bool?
+    private var gatewayState: ControlSnapshot?
+    private var gatewayBusy = false
+    private var gatewayFetchingQuotas = false
 
     init(model: AppModel, windows: AppWindows) {
         self.model = model
@@ -36,6 +42,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         item.menu = menu
         self.item = item
         follow()
+        refreshGateway(fetchQuotasIfStale: false)
     }
 
     /// "Show in menu bar" turned off.
@@ -59,27 +66,104 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         if isOpen { rebuild(m) }
     }
 
+    private var gatewayKey: String {
+        guard let gw = gatewayState, gw.configured else { return "none" }
+        let q = gw.quotas.map { "\($0.id):\(Int($0.fetchedAt.timeIntervalSince1970)):\($0.error ?? "")" }.joined(separator: ",")
+        let c = gw.cooldowns.count + gw.modelCooldowns.values.reduce(0) { $0 + $1.count }
+        return "\(gw.state)|\(gw.runningPort ?? -1)|\(gw.revision)|\(c)|\(gatewayBusy)|\(gatewayFetchingQuotas)|\(q)"
+    }
+
     private func rebuild(_ m: MenuBarModel) {
-        guard m != built else { return }
+        let gwKey = gatewayKey
+        guard m != built || gwKey != builtGatewayKey else { return }
         built = m
+        builtGatewayKey = gwKey
         menu.removeAllItems()
-        for i in MenuBuilder.items(m, target: self, action: #selector(fire(_:))) { menu.addItem(i) }
+        var items = MenuBuilder.items(m, target: self, action: #selector(fire(_:)))
+        if let gw = gatewayState, gw.configured {
+            let gwItems = MenuBuilder.gatewayItems(gw, busy: gatewayBusy, fetchingQuotas: gatewayFetchingQuotas, target: self, action: #selector(fireGateway(_:)))
+            if !gwItems.isEmpty {
+                let insertAt = items.firstIndex(where: \.isSectionHeader) ?? max(0, items.count - 4)
+                var block = gwItems
+                block.append(.separator())
+                if insertAt > 0 && !items[insertAt - 1].isSeparatorItem {
+                    block.insert(.separator(), at: 0)
+                }
+                items.insert(contentsOf: block, at: insertAt)
+            }
+        }
+        for i in items { menu.addItem(i) }
     }
 
     // MARK: NSMenuDelegate
 
-    func menuNeedsUpdate(_ menu: NSMenu) { built = nil; rebuild(model.menuBar) }
+    func menuNeedsUpdate(_ menu: NSMenu) { built = nil; builtGatewayKey = nil; rebuild(model.menuBar) }
 
     func menuWillOpen(_ menu: NSMenu) {
         isOpen = true
         windows.menuOpen = true
         model.menuOpened()
+        refreshGateway(fetchQuotasIfStale: true)
     }
 
     func menuDidClose(_ menu: NSMenu) {
         isOpen = false
         windows.menuOpen = false
         model.menuClosed()
+    }
+
+    private func refreshGateway(fetchQuotasIfStale: Bool) {
+        guard !model.deps.isDemo, GatewayRegistration.enabled else { return }
+        Task { @MainActor [weak self] in
+            let reply = await GatewayClientConnection.perform(.init(.status))
+            guard let self, let snap = reply.snapshot else { return }
+            self.gatewayState = snap
+            if self.isOpen { self.rebuild(self.model.menuBar) }
+            guard fetchQuotasIfStale, snap.configured, !self.gatewayFetchingQuotas else { return }
+            let newest = snap.quotas.map(\.fetchedAt).max()
+            let stale = newest.map { Date().timeIntervalSince($0) >= 600 } ?? true
+            let hasSource = snap.accounts.contains { $0.enabled && [.claude, .codex, .antigravity].contains($0.provider) }
+                || self.model.accounts.contains { self.model.identity($0.id)?.isAntigravity == true }
+            if stale && hasSource {
+                self.fetchGatewayQuotas()
+            }
+        }
+    }
+
+    private func fetchGatewayQuotas() {
+        guard !gatewayFetchingQuotas else { return }
+        gatewayFetchingQuotas = true
+        if isOpen { rebuild(model.menuBar) }
+        Task { @MainActor [weak self] in
+            let reply = await GatewayClientConnection.perform(.init(.fetchQuotas))
+            guard let self else { return }
+            self.gatewayFetchingQuotas = false
+            if let snap = reply.snapshot { self.gatewayState = snap }
+            if self.isOpen { self.rebuild(self.model.menuBar) }
+        }
+    }
+
+    @objc func fireGateway(_ sender: NSMenuItem) {
+        guard let act = (sender as? GatewayMenuItem)?.gatewayAction else { return }
+        switch act {
+        case .open:
+            windows.showMain(at: .localAPI)
+        case .toggle:
+            guard !gatewayBusy, let gw = gatewayState, gw.configured else { return }
+            let verb: ControlVerb = gw.runningPort != nil ? .stop : .start
+            let rev = gw.revision
+            gatewayBusy = true
+            if isOpen { rebuild(model.menuBar) }
+            Task { @MainActor [weak self] in
+                let reply = await GatewayClientConnection.perform(.init(verb, revision: rev))
+                guard let self else { return }
+                self.gatewayBusy = false
+                if let snap = reply.snapshot { self.gatewayState = snap }
+                if self.isOpen { self.rebuild(self.model.menuBar) }
+            }
+        case .refreshQuotas:
+            fetchGatewayQuotas()
+        }
     }
 
     // MARK: Clicks
