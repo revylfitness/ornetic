@@ -16,8 +16,11 @@ public struct QuotaWindow: Codable, Equatable, Sendable, Identifiable {
 }
 
 public struct AccountQuota: Codable, Equatable, Sendable, Identifiable {
+    public static let localAntigravityID = "local:antigravity"
+
     public var id: String
     public var provider: GatewayProvider
+    public var accountName: String?
     public var plan: String?
     public var windows: [QuotaWindow]
     public var fetchedAt: Date
@@ -26,6 +29,7 @@ public struct AccountQuota: Codable, Equatable, Sendable, Identifiable {
     public init(
         id: String,
         provider: GatewayProvider,
+        accountName: String? = nil,
         plan: String? = nil,
         windows: [QuotaWindow] = [],
         fetchedAt: Date = Date(),
@@ -33,10 +37,23 @@ public struct AccountQuota: Codable, Equatable, Sendable, Identifiable {
     ) {
         self.id = id
         self.provider = provider
+        self.accountName = accountName
         self.plan = plan
         self.windows = windows
         self.fetchedAt = fetchedAt
         self.error = error
+    }
+
+    public static func parseAntigravityLoginEmail(from output: String) -> String? {
+        for rawLine in output.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let range = line.range(of: "Signed in as ", options: [.caseInsensitive]) else { continue }
+            let rest = line[range.upperBound...].trimmingCharacters(in: .whitespaces)
+            let token = rest.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? ""
+            let cleaned = token.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:()[]<>"))
+            if cleaned.contains("@") && !cleaned.isEmpty { return cleaned }
+        }
+        return nil
     }
 
     public static func parse(
@@ -53,6 +70,8 @@ public struct AccountQuota: Codable, Equatable, Sendable, Identifiable {
             return parseClaude(accountID: accountID, root: root, fetchedAt: fetchedAt)
         case .codex:
             return parseCodex(accountID: accountID, root: root, fetchedAt: fetchedAt)
+        case .antigravity:
+            return parseAntigravity(accountID: accountID, root: root, fetchedAt: fetchedAt)
         default:
             return AccountQuota(id: accountID, provider: provider, fetchedAt: fetchedAt, error: "Quota display is unavailable for this provider.")
         }
@@ -137,6 +156,79 @@ public struct AccountQuota: Codable, Equatable, Sendable, Identifiable {
             return AccountQuota(id: accountID, provider: .codex, plan: plan, fetchedAt: fetchedAt, error: "No quota windows reported.")
         }
         return AccountQuota(id: accountID, provider: .codex, plan: plan, windows: windows, fetchedAt: fetchedAt)
+    }
+
+    private static func parseAntigravity(accountID: String, root: JSONValue, fetchedAt: Date) -> AccountQuota {
+        let payload = root["command"]?["data"] ?? root
+        var windows: [QuotaWindow] = []
+
+        func shortGroupPrefix(groupName: String?, bucketID: String) -> String {
+            let lowerName = (groupName ?? "").lowercased()
+            let lowerID = bucketID.lowercased()
+            if lowerName.contains("gemini") || lowerID.hasPrefix("gemini") { return "Gemini" }
+            if lowerName.contains("claude") || lowerName.contains("gpt") || lowerID.hasPrefix("3p") { return "Claude/GPT" }
+            if let groupName, !groupName.isEmpty { return groupName }
+            return ""
+        }
+
+        func windowSuffix(_ rawWindow: String?, displayName: String?) -> (suffix: String, sortRank: Int) {
+            let w = (rawWindow ?? "").lowercased()
+            if w == "5h" || w.contains("five") || (displayName ?? "").lowercased().contains("five hour") {
+                return ("5h", 0)
+            }
+            if w == "weekly" || w == "7d" || (displayName ?? "").lowercased().contains("weekly") {
+                return ("7d", 1)
+            }
+            if let displayName, !displayName.isEmpty { return (displayName, 2) }
+            return (w.isEmpty ? "Limit" : w, 2)
+        }
+
+        func appendBuckets(_ buckets: [JSONValue], groupName: String?) {
+            struct Candidate {
+                let window: QuotaWindow
+                let rank: Int
+                let isOptionalThirdPartyShort: Bool
+            }
+            var items: [Candidate] = []
+            for (idx, bucket) in buckets.enumerated() {
+                guard let remaining = number(bucket["remaining_fraction"]) ?? number(bucket["remainingFraction"]) else { continue }
+                let clamped = min(1.0, max(0.0, remaining))
+                let usedPct = (1.0 - clamped) * 100.0
+                let bid = bucket["id"]?.stringValue ?? bucket["bucketId"]?.stringValue ?? "bucket_\(idx)"
+                let display = bucket["name"]?.stringValue ?? bucket["displayName"]?.stringValue
+                let (suffix, rank) = windowSuffix(bucket["window"]?.stringValue, displayName: display)
+                let prefix = shortGroupPrefix(groupName: groupName, bucketID: bid)
+                let label = prefix.isEmpty ? suffix : "\(prefix) \(suffix)"
+                let reset = isoDate(bucket["reset_time"]?.stringValue ?? bucket["resetTime"]?.stringValue)
+                let is3P5h = (prefix == "Claude/GPT" && rank == 0)
+                items.append(Candidate(
+                    window: QuotaWindow(id: bid, label: label, usedPercent: usedPct, resetsAt: reset),
+                    rank: rank,
+                    isOptionalThirdPartyShort: is3P5h
+                ))
+            }
+            items.sort { $0.rank < $1.rank }
+            for item in items {
+                if item.isOptionalThirdPartyShort && item.window.usedPercent <= 0.01 { continue }
+                windows.append(item.window)
+            }
+        }
+
+        if let groups = payload["groups"]?.arrayValue {
+            for group in groups {
+                let gname = group["name"]?.stringValue ?? group["displayName"]?.stringValue
+                if let buckets = group["buckets"]?.arrayValue {
+                    appendBuckets(buckets, groupName: gname)
+                }
+            }
+        } else if let buckets = payload["buckets"]?.arrayValue {
+            appendBuckets(buckets, groupName: nil)
+        }
+
+        if windows.isEmpty {
+            return AccountQuota(id: accountID, provider: .antigravity, fetchedAt: fetchedAt, error: "No quota windows reported.")
+        }
+        return AccountQuota(id: accountID, provider: .antigravity, windows: windows, fetchedAt: fetchedAt)
     }
 
     private static func windowLabel(seconds: Double?, fallback: String) -> String {

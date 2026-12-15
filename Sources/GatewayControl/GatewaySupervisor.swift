@@ -79,14 +79,16 @@ public actor GatewaySupervisor {
         let img = try vault.read()
         let client = try transport()
         let oauthHelper = try oauth()
-        let activeIDs = Set(img.accounts.map(\.id))
+        let activeIDs = Set(img.accounts.map(\.id)).union([AccountQuota.localAntigravityID])
         cachedQuotas = cachedQuotas.filter { activeIDs.contains($0.key) }
 
         var resolved: [(GatewayAccount, GatewayGrant)] = []
-        for account in img.accounts where account.enabled && [.claude, .codex].contains(account.provider) {
+        let hasVaultAntigravity = img.accounts.contains { $0.enabled && $0.provider == .antigravity }
+        for account in img.accounts where account.enabled && [.claude, .codex, .antigravity].contains(account.provider) {
             guard var grant = img.grants[account.id] else { continue }
             if grant.kind == .oauth,
                !grant.pending,
+               [.claude, .codex].contains(account.provider),
                let expiry = grant.expires,
                expiry < Date().addingTimeInterval(45),
                grant.refreshToken != nil,
@@ -98,15 +100,26 @@ public actor GatewaySupervisor {
             resolved.append((account, grant))
         }
 
-        let results = await withTaskGroup(of: AccountQuota.self, returning: [AccountQuota].self) { group in
+        let checkLocalAntigravity = !vault.isRehearsal && !hasVaultAntigravity
+        let results = await withTaskGroup(of: AccountQuota?.self, returning: [AccountQuota].self) { group in
             for (account, grant) in resolved {
                 group.addTask {
                     await QuotaFetcher.fetch(account: account, grant: grant, transport: client)
                 }
             }
+            if checkLocalAntigravity {
+                group.addTask {
+                    await QuotaFetcher.fetchLocalAntigravity()
+                }
+            }
             var out: [AccountQuota] = []
-            for await item in group { out.append(item) }
+            for await item in group {
+                if let item { out.append(item) }
+            }
             return out
+        }
+        if checkLocalAntigravity && !results.contains(where: { $0.id == AccountQuota.localAntigravityID }) {
+            cachedQuotas[AccountQuota.localAntigravityID] = nil
         }
         for item in results {
             if item.windows.isEmpty, let existing = cachedQuotas[item.id], !existing.windows.isEmpty {
@@ -187,7 +200,12 @@ public actor GatewaySupervisor {
             else {view.state="Starting"}
         } else if let explanation { view.state=explanation }
         view.activity = Array((try GatewayRecords(vault).list(limit: 2000)).reversed())
-        view.quotas = s.accounts.compactMap { cachedQuotas[$0.id] }
+        var quotas = s.accounts.compactMap { cachedQuotas[$0.id] }
+        if !s.accounts.contains(where: { $0.enabled && $0.provider == .antigravity }),
+           let localAgy = cachedQuotas[AccountQuota.localAntigravityID] {
+            quotas.append(localAgy)
+        }
+        view.quotas = quotas
         view.signInPending = challenge != nil
         view.signInStatus = signInStatus
         return view

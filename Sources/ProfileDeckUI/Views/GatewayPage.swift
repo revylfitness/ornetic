@@ -18,7 +18,14 @@ import GatewayCore
     @State private var lastQuotaFetch: Date?
     private var address: String { "http://127.0.0.1:\(state.runningPort ?? state.port)" }
     private var quotasByID: [String: AccountQuota] { Dictionary(uniqueKeysWithValues: state.quotas.map { ($0.id, $0) }) }
-    private var quotaEligibleAccounts: [GatewayAccount] { state.accounts.filter { $0.enabled && [.claude, .codex].contains($0.provider) } }
+    private var quotaEligibleAccounts: [GatewayAccount] { state.accounts.filter { $0.enabled && [.claude, .codex, .antigravity].contains($0.provider) } }
+    private var standaloneQuotas: [AccountQuota] {
+        let vaultIDs = Set(state.accounts.map(\.id))
+        return state.quotas.filter { !vaultIDs.contains($0.id) }
+    }
+    private var hasAnyQuotaSource: Bool {
+        !quotaEligibleAccounts.isEmpty || !standaloneQuotas.isEmpty || app.accounts.contains { app.identity($0.id)?.isAntigravity == true }
+    }
     private let quotaColumns = [
         GridItem(.flexible(), spacing: 10),
         GridItem(.flexible(), spacing: 10),
@@ -86,7 +93,7 @@ import GatewayCore
                     }
                 }
 
-                if state.configured, !quotaEligibleAccounts.isEmpty {
+                if state.configured, hasAnyQuotaSource {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .firstTextBaseline) {
                             Text("Account Quotas")
@@ -129,6 +136,22 @@ import GatewayCore
                                                 .font(.caption)
                                                 .foregroundStyle(.secondary)
                                         }
+                                    }
+                                }
+                            }
+                            ForEach(standaloneQuotas) { quota in
+                                QuotaAccountCard {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(quota.accountName ?? quota.provider.title)
+                                                .font(.callout.weight(.semibold))
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                            Text(quota.plan.map { "\(quota.provider.title) · \($0.capitalized)" } ?? quota.provider.title)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        QuotaBarsView(quota: quota)
                                     }
                                 }
                             }
@@ -203,8 +226,9 @@ import GatewayCore
                         attemptedReload = false
                         let newestCached = s.quotas.map(\.fetchedAt).max()
                         let cacheFresh = newestCached.map { Date().timeIntervalSince($0) < 600 } ?? false
+                        let hasLocalAgy = app.accounts.contains { app.identity($0.id)?.isAntigravity == true }
                         let shouldAutoFetch = s.configured
-                            && s.accounts.contains { $0.enabled && [.claude, .codex].contains($0.provider) }
+                            && (s.accounts.contains { $0.enabled && [.claude, .codex, .antigravity].contains($0.provider) } || hasLocalAgy)
                             && !refreshingQuotas
                             && !cacheFresh
                             && (lastQuotaFetch == nil || Date().timeIntervalSince(lastQuotaFetch!) > 600)

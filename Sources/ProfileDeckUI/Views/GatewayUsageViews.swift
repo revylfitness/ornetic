@@ -62,20 +62,22 @@ private struct QuotaWindowRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(window.label)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Spacer()
+                    .lineLimit(1)
+                Spacer(minLength: 4)
                 if let resetLabel {
                     Text(resetLabel)
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
+                        .lineLimit(1)
                 }
                 Text("\(Int(window.usedPercent.rounded()))%")
                     .font(.caption.monospacedDigit().weight(.medium))
                     .foregroundStyle(window.usedPercent >= 90 ? .red : .primary)
-                    .frame(minWidth: 32, alignment: .trailing)
+                    .frame(minWidth: 30, alignment: .trailing)
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {

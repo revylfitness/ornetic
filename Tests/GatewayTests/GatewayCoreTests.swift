@@ -156,6 +156,53 @@ extension GatewayCoreTests {
         XCTAssertEqual(oq.windows[0].usedPercent, 15, accuracy: 0.01)
         XCTAssertEqual(oq.windows[0].resetsAt, Date(timeIntervalSince1970: 1_800_010_000))
         XCTAssertEqual(oq.windows[1].resetsAt, now.addingTimeInterval(86_400))
+
+        let agyCLIJSON = Data(#"""
+        {
+          "status": "SUCCESS",
+          "command": {
+            "name": "usage",
+            "data": {
+              "groups": [
+                {
+                  "name": "Gemini Models",
+                  "buckets": [
+                    {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 0.77, "reset_time": "2026-12-16T00:36:46Z"},
+                    {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 0.99, "reset_time": "2026-12-15T06:54:38Z"}
+                  ]
+                },
+                {
+                  "name": "Claude and GPT models",
+                  "buckets": [
+                    {"id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 1},
+                    {"id": "3p-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 1}
+                  ]
+                }
+              ]
+            }
+          }
+        }
+        """#.utf8)
+        let aq = AccountQuota.parse(accountID: AccountQuota.localAntigravityID, provider: .antigravity, data: agyCLIJSON, fetchedAt: now)
+        XCTAssertNil(aq.error)
+        XCTAssertEqual(aq.windows.map(\.label), ["Gemini 5h", "Gemini 7d", "Claude/GPT 7d"])
+        XCTAssertEqual(aq.windows[0].usedPercent, 1.0, accuracy: 0.05)
+        XCTAssertEqual(aq.windows[1].usedPercent, 23.0, accuracy: 0.05)
+        XCTAssertEqual(aq.windows[2].usedPercent, 0.0, accuracy: 0.05)
+        XCTAssertNotNil(aq.windows[0].resetsAt)
+
+        let agyDirectJSON = Data(#"""
+        {"buckets":[{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.75,"resetTime":"2099-01-01T00:00:00Z"}]}
+        """#.utf8)
+        let adq = AccountQuota.parse(accountID: "a1", provider: .antigravity, data: agyDirectJSON, fetchedAt: now)
+        XCTAssertNil(adq.error)
+        XCTAssertEqual(adq.windows.map(\.label), ["Gemini 7d"])
+        XCTAssertEqual(adq.windows[0].usedPercent, 25.0, accuracy: 0.05)
+
+        XCTAssertEqual(
+            AccountQuota.parseAntigravityLoginEmail(from: "Signed in as seanfrasure02@gmail.com (Google OAuth).\n"),
+            "seanfrasure02@gmail.com"
+        )
     }
 
     func testUsageSummaryAggregatesByWindowAccountAndModel() {

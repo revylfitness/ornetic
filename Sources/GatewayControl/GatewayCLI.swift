@@ -51,7 +51,7 @@ public enum GatewayCLI {
                     print("  cooldown: until \(rel.localizedString(for: until, relativeTo: Date()))")
                 }
                 if let q = byID[a.id] {
-                    if let err = q.error {
+                    if let err = q.error, q.windows.isEmpty {
                         print("  error: \(err)")
                     } else {
                         for w in q.windows {
@@ -62,6 +62,19 @@ public enum GatewayCLI {
                     }
                 } else {
                     print("  (no quota data)")
+                }
+            }
+            let accountIDs = Set(s.accounts.map(\.id))
+            for q in s.quotas where !accountIDs.contains(q.id) {
+                print("\(q.accountName ?? q.provider.title) (\(q.provider.title))")
+                if let err = q.error, q.windows.isEmpty {
+                    print("  error: \(err)")
+                } else {
+                    for w in q.windows {
+                        let pct = Int(w.usedPercent.rounded())
+                        let reset = w.resetsAt.map { " · resets \(rel.localizedString(for: $0, relativeTo: Date()))" } ?? ""
+                        print("  \(w.label): \(pct)%\(reset)")
+                    }
                 }
             }
             return 0
