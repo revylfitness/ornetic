@@ -19,46 +19,21 @@ import GatewayCore
     private var address: String { "http://127.0.0.1:\(state.runningPort ?? state.port)" }
     private var quotasByID: [String: AccountQuota] { Dictionary(uniqueKeysWithValues: state.quotas.map { ($0.id, $0) }) }
     private var quotaEligibleAccounts: [GatewayAccount] { state.accounts.filter { $0.enabled && [.claude, .codex].contains($0.provider) } }
-    private var recentSummary: GatewayUsageSummary { GatewayUsageSummary.build(from: state.activity, accounts: state.accounts, window: .week) }
-    private let cardColumns = [
+    private let quotaColumns = [
         GridItem(.flexible(), spacing: 10),
         GridItem(.flexible(), spacing: 10),
     ]
-    private var statusColor: Color {
-        if state.runningPort != nil { return .green }
-        if GatewayRegistration.needsApproval { return .orange }
-        return .secondary
-    }
-    private var policyLabel: String {
-        switch state.policy {
-        case .roundRobin: "Round robin"
-        case .firstAvailable: "First available"
-        case .weighted: "Weighted"
-        }
-    }
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 6) {
-                    GatewayCard(padding: 14) {
-                        VStack(alignment: .leading, spacing: 12) {
+                    groupedBox {
+                        VStack(alignment: .leading, spacing: 0) {
                             HStack(spacing: 12) {
-                                Image(systemName: "network")
-                                    .font(.title2)
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 34, height: 34)
-                                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                    .accessibilityHidden(true)
+                                Image(systemName: "network").font(.title).foregroundStyle(.secondary).accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text("Local API").font(.headline)
-                                    HStack(spacing: 6) {
-                                        Circle()
-                                            .fill(statusColor)
-                                            .frame(width: 7, height: 7)
-                                        Text(state.state)
-                                            .font(.subheadline)
-                                            .foregroundStyle(.secondary)
-                                    }
+                                    Text(state.state).font(.subheadline).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 if !isDemo {
@@ -66,65 +41,56 @@ import GatewayCore
                                     else if !state.configured && hasEasy { Button("Review EasyCLIProxyAPI Import…") { sheet = .migration } }
                                     else if !state.configured { Button("Set Up…") { Task { await setup() } }.disabled(!installed || working) }
                                     else if state.runningPort != nil { Button("Stop") { Task { await act(.stop) } } }
-                                    else { Button("Start") { Task { await act(.start) } }.buttonStyle(.borderedProminent).disabled(working) }
+                                    else { Button("Start") { Task { await act(.start) } }.disabled(working) }
                                 }
                             }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 12)
+
                             if state.configured {
-                                Divider().opacity(0.6)
+                                Divider().padding(.horizontal, 12)
                                 HStack {
                                     Text("Address")
-                                        .font(.callout)
-                                        .foregroundStyle(.secondary)
                                     Spacer()
-                                    Text(address)
-                                        .font(.callout.monospacedDigit())
-                                        .textSelection(.enabled)
-                                    Button {
-                                        let pb = NSPasteboard.general
-                                        pb.clearContents()
-                                        pb.setString(address, forType: .string)
-                                    } label: {
-                                        Image(systemName: "doc.on.doc")
-                                            .font(.caption)
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .help("Copy address")
-                                    .accessibilityLabel("Copy address")
+                                    Text(address).foregroundStyle(.secondary).textSelection(.enabled)
                                 }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
                             }
                             if hasEasy && state.configured {
-                                Divider().opacity(0.6)
-                                Button("Review EasyCLIProxyAPI Import…") { sheet = .migration }
+                                Divider().padding(.horizontal, 12)
+                                HStack {
+                                    Button("Review EasyCLIProxyAPI Import…") { sheet = .migration }
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
                             }
                             if hasEasy && !state.configured && installed {
-                                Divider().opacity(0.6)
-                                Button("Set Up on a Separate Port…") { Task { await setup() } }.disabled(working)
+                                Divider().padding(.horizontal, 12)
+                                HStack {
+                                    Button("Set Up on a Separate Port…") { Task { await setup() } }.disabled(working)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
                             }
                         }
                     }
                     if isDemo {
-                        Text("The Local API is off in Demo.")
-                            .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
+                        Text("The Local API is off in Demo.").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12)
                     } else if !installed {
-                        Text("Open the installed Ornetic app to set up its background service.")
-                            .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
+                        Text("Open the installed Ornetic app to set up its background service.").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12)
                     } else if state.runningPort != nil {
-                        Text("Apps can keep using this address when you quit Ornetic.")
-                            .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
+                        Text("Apps can keep using this address when you quit Ornetic.").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12)
                     }
                 }
 
                 if state.configured, !quotaEligibleAccounts.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .firstTextBaseline) {
                             Text("Account Quotas")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            if let updated = state.quotas.map(\.fetchedAt).max() {
-                                Text("· Updated \(updated.formatted(date: .omitted, time: .shortened))")
-                                    .font(.caption)
-                                    .foregroundStyle(.tertiary)
-                            }
+                                .font(.headline)
                             Spacer()
                             if refreshingQuotas {
                                 ProgressView().controlSize(.mini)
@@ -134,11 +100,11 @@ import GatewayCore
                                     .buttonStyle(.link)
                             }
                         }
-                        .padding(.horizontal, 2)
+                        .padding(.horizontal, 12)
 
-                        LazyVGrid(columns: cardColumns, spacing: 10) {
+                        LazyVGrid(columns: quotaColumns, spacing: 10) {
                             ForEach(quotaEligibleAccounts) { account in
-                                GatewayCard(padding: 12) {
+                                QuotaAccountCard {
                                     VStack(alignment: .leading, spacing: 8) {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(account.name)
@@ -167,43 +133,47 @@ import GatewayCore
                                 }
                             }
                         }
+
+                        if let updated = state.quotas.map(\.fetchedAt).max() {
+                            Text("Updated \(updated.formatted(date: .omitted, time: .shortened)).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 12)
+                        }
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     Text("Connections")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 2)
-                    LazyVGrid(columns: cardColumns, spacing: 10) {
-                        cardLink("T3 Code Hub", subtitle: "Usage limits & routing", icon: "chart.bar.xaxis", target: .hub)
-                        cardLink("Connect an App…", subtitle: "Claude Code, Codex, others", icon: "plus.app", target: .connect)
-                        cardLink("Connected Apps", subtitle: "Model client keys", icon: "app.connected.to.app.below.fill", target: .clients, count: state.clients.filter(\.enabled).count)
-                        cardLink("Providers", subtitle: "OAuth & API keys", icon: "person.2", target: .accounts, count: state.accounts.count)
-                        cardLink(
-                            "Request Activity",
-                            subtitle: recentSummary.total.requests > 0
-                                ? "\(recentSummary.total.requests) req · \(GatewayUsageSummary.formatTokens(recentSummary.total.totalTokens)) tok (7d)"
-                                : "Usage & request log",
-                            icon: "clock",
-                            target: .activity
-                        )
-                        cardLink(
-                            "Service Settings",
-                            subtitle: state.configured ? "Port \(state.port) · \(policyLabel)" : "Port, routing & aliases",
-                            icon: "gearshape",
-                            target: .settings
-                        )
+                        .font(.headline)
+                        .padding(.horizontal, 12)
+                    groupedBox {
+                        VStack(spacing: 0) {
+                            listLink("T3 Code Hub", "chart.bar.xaxis", .hub)
+                            Divider().padding(.horizontal, 12)
+                            listLink("Connect an App…", "plus.app", .connect)
+                            Divider().padding(.horizontal, 12)
+                            listLink("Connected Apps", "app.connected.to.app.below.fill", .clients, count: state.clients.filter(\.enabled).count)
+                            Divider().padding(.horizontal, 12)
+                            listLink("Providers & Accounts", "person.2", .accounts, count: state.accounts.count)
+                        }
+                    }
+                }
+
+                groupedBox {
+                    VStack(spacing: 0) {
+                        listLink("Request Activity", "clock", .activity)
+                        Divider().padding(.horizontal, 12)
+                        listLink("Service Settings", "gearshape", .settings)
                     }
                 }
 
                 if !notice.isEmpty {
-                    GatewayCard(padding: 10) {
-                        Text(notice)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
+                    Text(notice)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 12)
                 }
             }
             .padding(.horizontal, 20)
@@ -246,10 +216,30 @@ import GatewayCore
             }
         }
     }
-    private func cardLink(_ title: String, subtitle: String?, icon: String, target: GatewaySheet, count: Int? = nil) -> some View {
-        GatewayActionCard(title: title, subtitle: subtitle, icon: icon, count: count) {
-            sheet = target
+    private func groupedBox<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            )
+    }
+    private func listLink(_ title: String, _ icon: String, _ target: GatewaySheet, count: Int? = nil) -> some View {
+        Button { sheet = target } label: {
+            HStack {
+                Label(title, systemImage: icon)
+                Spacer()
+                if let count, count > 0 {
+                    Text("\(count)").foregroundStyle(.secondary)
+                }
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityIdentifier("gateway." + target.rawValue)
     }
     private func setup() async {
@@ -352,26 +342,20 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
         VStack(alignment:.leading,spacing:0) {
             HStack { Text(which.title).font(.title2.bold());Spacer();Button("Done",action:close).keyboardShortcut(.defaultAction).accessibilityIdentifier("sheet.done") }.padding(20)
             Divider()
-            if which == .activity {
-                GatewayActivityDashboard(state: state, filter: $filter)
-            } else if which == .accounts {
-                accountsCards
-            } else {
-                Form {
-                    switch which {
-                    case .hub: hub
-                    case .connect: connections
-                    case .clients: clients
-                    case .accounts: EmptyView()
-                    case .activity: EmptyView()
-                    case .instances: GatewayInstances(snapshot:state,send:send)
-                    case .settings: settings
-                    case .migration: migration
-                    }
-                    if !note.isEmpty { Section { Text(note).foregroundStyle(.secondary).textSelection(.enabled) } }
-                }.formStyle(.grouped)
-            }
-        }.frame(width:580,height:580)
+            Form {
+                switch which {
+                case .hub: hub
+                case .connect: connections
+                case .clients: clients
+                case .accounts: accounts
+                case .activity: activity
+                case .instances: GatewayInstances(snapshot:state,send:send)
+                case .settings: settings
+                case .migration: migration
+                }
+                if !note.isEmpty { Section { Text(note).foregroundStyle(.secondary).textSelection(.enabled) } }
+            }.formStyle(.grouped)
+        }.frame(width:560,height:560)
         .onChange(of:which){_,next in note="";name=next == .clients && appChoice != "Other app" ? appChoice:"";secret="";callback="";adding=false;authorizing=false;replaceAccountID=nil;showAdvancedOAuth=false;showManualCallback=false }
         .onChange(of:state.signInPending){wasPending,isPending in
             if authorizing && wasPending && !isPending {
@@ -473,13 +457,64 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
     private var panelQuotasByID: [String: AccountQuota] {
         Dictionary(uniqueKeysWithValues: state.quotas.map { ($0.id, $0) })
     }
-    var accountsCards: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .firstTextBaseline) {
+    var accounts:some View {
+        Group {
+            Section {
+                if state.accounts.isEmpty {Text("No providers added.").foregroundStyle(.secondary)}
+                ForEach(state.accounts){ a in
+                    VStack(alignment:.leading,spacing:6) {
+                        HStack {
+                            VStack(alignment:.leading,spacing:2){
+                                Text(a.name)
+                                HStack(spacing:6) {
+                                    Text(a.provider.title)
+                                    if let plan = panelQuotasByID[a.id]?.plan ?? a.plan, !plan.isEmpty {
+                                        Text("· \(plan.capitalized)")
+                                    }
+                                }.font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if state.needsSignIn.contains(a.id) {
+                                Text("Sign-in required").font(.caption).foregroundStyle(.orange)
+                            }
+                            if [.claude, .codex].contains(a.provider) {
+                                Button(state.needsSignIn.contains(a.id) ? "Sign In…" : "Re-sign In…") {
+                                    provider = a.provider
+                                    name = a.name
+                                    replaceAccountID = a.id
+                                    signingIn = true
+                                    adding = true
+                                    beginSignIn(replace: a.id)
+                                }
+                                .controlSize(.small)
+                                .disabled(!state.configured || busy)
+                            }
+                            if state.renewable.contains(a.id) {
+                                Button("Renew"){invoke(.renewAccount,["id":a.id])}
+                                    .controlSize(.small)
+                                    .disabled(busy)
+                            }
+                            Toggle("Enabled",isOn:Binding(get:{a.enabled},set:{invoke(.enableAccount,["id":a.id,"enabled":String($0)])})).labelsHidden().accessibilityLabel("Enable "+a.name)
+                            Button(role:.destructive){removal=a.id} label:{Image(systemName:"minus.circle")}.accessibilityLabel("Remove "+a.name)
+                        }
+                        if let until = state.cooldowns[a.id], until > Date() {
+                            CooldownBadge(until: until) {
+                                invoke(.resetCooldown, ["id": a.id])
+                            }
+                        }
+                        if a.enabled, let quota = panelQuotasByID[a.id] {
+                            QuotaBarsView(quota: quota)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                Button(adding ? "Hide Add Provider" : "Add Provider…"){
+                    adding.toggle()
+                    if adding { replaceAccountID = nil; signingIn = [.claude, .codex].contains(provider) }
+                }
+            } header: {
+                HStack {
                     Text("Accounts")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
                     Spacer()
                     if state.configured && state.accounts.contains(where: { $0.enabled && [.claude, .codex].contains($0.provider) }) {
                         if refreshingQuotas {
@@ -490,183 +525,62 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
                                 .buttonStyle(.link)
                         }
                     }
-                    Button(adding ? "Cancel Add" : "Add Provider…") {
-                        adding.toggle()
-                        if adding { replaceAccountID = nil; signingIn = [.claude, .codex].contains(provider) }
-                    }
-                    .controlSize(.small)
-                }
-
-                if adding {
-                    GatewayCard(padding: 14) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(replaceAccountID != nil ? "Re-authenticate \(provider.title)" : "Add Provider")
-                                .font(.callout.weight(.semibold))
-                            if replaceAccountID == nil {
-                                HStack {
-                                    Picker("Provider", selection: $provider) {
-                                        ForEach(GatewayProvider.allCases, id: \.self) { Text($0.title).tag($0) }
-                                    }
-                                    .frame(maxWidth: 200)
-                                    TextField("Label (optional for OAuth)", text: $name)
-                                        .textFieldStyle(.roundedBorder)
-                                }
-                                if [.claude, .codex].contains(provider) {
-                                    Picker("Connection", selection: $signingIn) {
-                                        Text("Browser sign-in").tag(true)
-                                        Text("API key").tag(false)
-                                    }
-                                    .pickerStyle(.segmented)
-                                }
-                            }
-                            if signingIn && [.claude, .codex].contains(provider) {
-                                if authorizing {
-                                    HStack(spacing: 8) {
-                                        ProgressView().controlSize(.small)
-                                        Text(state.signInStatus ?? "Waiting for browser sign-in…")
-                                            .font(.callout)
-                                            .foregroundStyle(.secondary)
-                                        Spacer()
-                                        Button("Cancel") { cancelSignIn() }
-                                            .controlSize(.small)
-                                    }
-                                    DisclosureGroup("Paste callback URL manually", isExpanded: $showManualCallback) {
-                                        VStack(alignment: .leading, spacing: 8) {
-                                            SecureField("Redirected address from the browser", text: $callback)
-                                                .textFieldStyle(.roundedBorder)
-                                            Button("Finish Sign-In") {
-                                                invoke(.finishSignIn, ["callback": callback])
-                                                callback = ""
-                                                authorizing = false
-                                                adding = false
-                                                replaceAccountID = nil
-                                            }
-                                            .disabled(callback.isEmpty || busy)
-                                        }
-                                        .padding(.top, 4)
-                                    }
-                                    .font(.caption)
-                                } else {
-                                    HStack {
-                                        Button("Sign in with \(provider.title)…") { beginSignIn(replace: replaceAccountID) }
-                                            .buttonStyle(.borderedProminent)
-                                            .disabled(!state.configured || busy)
-                                        Spacer()
-                                    }
-                                    Text("Opens \(provider == .claude ? "claude.ai" : "auth.openai.com") in your browser and captures the localhost callback automatically.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    DisclosureGroup("Advanced OAuth settings", isExpanded: $showAdvancedOAuth) {
-                                        VStack(alignment: .leading, spacing: 8) {
-                                            TextField("OAuth client ID (default built-in)", text: $clientID)
-                                                .textFieldStyle(.roundedBorder)
-                                            TextField("Redirect URL", text: $redirect, prompt: Text(provider == .codex ? "http://localhost:1455/auth/callback" : "http://localhost:54545/callback"))
-                                                .textFieldStyle(.roundedBorder)
-                                            TextField("Model IDs, separated by commas (optional)", text: $models)
-                                                .textFieldStyle(.roundedBorder)
-                                        }
-                                        .padding(.top, 4)
-                                    }
-                                    .font(.caption)
-                                }
-                            } else {
-                                SecureField("Provider credential", text: $secret)
-                                    .textFieldStyle(.roundedBorder)
-                                TextField("Model IDs, separated by commas (optional)", text: $models)
-                                    .textFieldStyle(.roundedBorder)
-                                Button("Add Account") {
-                                    invoke(.addAccount, ["name": name, "provider": provider.rawValue, "kind": kind.rawValue, "token": secret, "models": models])
-                                    secret = ""
-                                    adding = false
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(name.isEmpty || secret.isEmpty || !state.configured || busy)
-                            }
-                        }
-                    }
-                }
-
-                if state.accounts.isEmpty {
-                    GatewayCard {
-                        Text("No providers added.").foregroundStyle(.secondary)
-                    }
-                } else {
-                    VStack(spacing: 10) {
-                        ForEach(state.accounts) { a in
-                            GatewayCard(padding: 12) {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    HStack(spacing: 8) {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(a.name)
-                                                .font(.callout.weight(.semibold))
-                                            HStack(spacing: 6) {
-                                                Text(a.provider.title)
-                                                if let plan = panelQuotasByID[a.id]?.plan ?? a.plan, !plan.isEmpty {
-                                                    Text("· \(plan.capitalized)")
-                                                }
-                                            }
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        if state.needsSignIn.contains(a.id) {
-                                            Text("Sign-in required")
-                                                .font(.caption)
-                                                .foregroundStyle(.orange)
-                                        }
-                                        if [.claude, .codex].contains(a.provider) {
-                                            Button(state.needsSignIn.contains(a.id) ? "Sign In…" : "Re-sign In…") {
-                                                provider = a.provider
-                                                name = a.name
-                                                replaceAccountID = a.id
-                                                signingIn = true
-                                                adding = true
-                                                beginSignIn(replace: a.id)
-                                            }
-                                            .controlSize(.small)
-                                            .disabled(!state.configured || busy)
-                                        }
-                                        if state.renewable.contains(a.id) {
-                                            Button("Renew") { invoke(.renewAccount, ["id": a.id]) }
-                                                .controlSize(.small)
-                                                .disabled(busy)
-                                        }
-                                        Toggle("Enabled", isOn: Binding(get: { a.enabled }, set: { invoke(.enableAccount, ["id": a.id, "enabled": String($0)]) }))
-                                            .toggleStyle(.switch)
-                                            .controlSize(.small)
-                                            .labelsHidden()
-                                            .accessibilityLabel("Enable " + a.name)
-                                        Button(role: .destructive) { removal = a.id } label: {
-                                            Image(systemName: "minus.circle")
-                                        }
-                                        .buttonStyle(.borderless)
-                                        .accessibilityLabel("Remove " + a.name)
-                                    }
-                                    if let until = state.cooldowns[a.id], until > Date() {
-                                        CooldownBadge(until: until) {
-                                            invoke(.resetCooldown, ["id": a.id])
-                                        }
-                                    }
-                                    if a.enabled, let quota = panelQuotasByID[a.id] {
-                                        QuotaBarsView(quota: quota)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if !note.isEmpty {
-                    GatewayCard(padding: 10) {
-                        Text(note)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
                 }
             }
-            .padding(20)
+            if adding {Section(replaceAccountID != nil ? "Re-authenticate \(provider.title)" : "Add provider") {
+                if replaceAccountID == nil {
+                    Picker("Provider",selection:$provider){ ForEach(GatewayProvider.allCases,id:\.self){Text($0.title).tag($0)} }
+                    TextField("Label (optional for OAuth)",text:$name)
+                    if [.claude,.codex].contains(provider) {
+                        Picker("Connection",selection:$signingIn){Text("Browser sign-in").tag(true);Text("API key").tag(false)}.pickerStyle(.segmented)
+                    }
+                }
+                if signingIn && [.claude,.codex].contains(provider) {
+                    if authorizing {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(state.signInStatus ?? "Waiting for browser sign-in…")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Cancel") { cancelSignIn() }
+                                .controlSize(.small)
+                        }
+                        DisclosureGroup("Paste callback URL manually", isExpanded: $showManualCallback) {
+                            SecureField("Redirected address from the browser",text:$callback)
+                            Button("Finish Sign-In"){
+                                invoke(.finishSignIn,["callback":callback])
+                                callback=""
+                                authorizing=false
+                                adding=false
+                                replaceAccountID=nil
+                            }.disabled(callback.isEmpty || busy)
+                        }
+                        .font(.caption)
+                    } else {
+                        Button("Sign in with \(provider.title)…") { beginSignIn(replace: replaceAccountID) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!state.configured || busy)
+                        Text("Opens \(provider == .claude ? "claude.ai" : "auth.openai.com") in your browser and captures the localhost callback automatically.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        DisclosureGroup("Advanced OAuth settings", isExpanded: $showAdvancedOAuth) {
+                            TextField("OAuth client ID (default built-in)", text: $clientID)
+                            TextField("Redirect URL", text: $redirect, prompt: Text(provider == .codex ? "http://localhost:1455/auth/callback" : "http://localhost:54545/callback"))
+                            TextField("Model IDs, separated by commas (optional)", text: $models)
+                        }
+                        .font(.caption)
+                    }
+                } else {
+                    SecureField("Provider credential",text:$secret)
+                    TextField("Model IDs, separated by commas (optional)",text:$models)
+                    Button("Add Account"){invoke(.addAccount,["name":name,"provider":provider.rawValue,"kind":kind.rawValue,"token":secret,"models":models]);secret="";adding=false}.disabled(name.isEmpty || secret.isEmpty || !state.configured || busy)
+                }
+            }}
         }
+    }
+    var activity:some View {
+        GatewayActivityDashboard(state: state, filter: $filter)
     }
     var settings:some View {
         Group {
