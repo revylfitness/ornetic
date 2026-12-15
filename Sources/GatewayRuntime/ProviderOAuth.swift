@@ -6,6 +6,22 @@ import ProfileKit
 /// A public-client authorization-code flow with S256 PKCE. The callback listener is optional:
 /// users can paste the entire redirect URL when their browser is on another machine.
 public struct OAuthChallenge: Sendable {
+    public static func defaultClientID(for provider: GatewayProvider) -> String? {
+        switch provider {
+        case .claude: "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+        case .codex: "app_EMoamEEZ73f0CkXaXp7hrann"
+        default: nil
+        }
+    }
+
+    public static func defaultRedirect(for provider: GatewayProvider) -> String? {
+        switch provider {
+        case .claude: "http://localhost:54545/callback"
+        case .codex: "http://localhost:1455/auth/callback"
+        default: nil
+        }
+    }
+
     public let provider:GatewayProvider, clientID:String, authorization:URL, state:String, verifier:String, redirect:String, deadline:Date
     public init(provider:GatewayProvider, clientID:String, redirect:String) throws {
         guard [.claude,.codex].contains(provider),!clientID.isEmpty,clientID.utf8.count<=256,
@@ -72,5 +88,34 @@ public struct ProviderOAuth: Sendable {
         // After the claim, a lost response is ambiguous. Never submit this grant again on a timeout or a 401.
         let next=try await exchange(a.provider,fields:fields,previous:old)
         try rotation.receive(claim,grant:next);return try rotation.recover(account)
+    }
+
+    public struct IDTokenProfile: Equatable, Sendable {
+        public var email: String?
+        public var workspace: String?
+        public var plan: String?
+        public init(email: String? = nil, workspace: String? = nil, plan: String? = nil) {
+            self.email = email
+            self.workspace = workspace
+            self.plan = plan
+        }
+    }
+
+    public static func decodeIDToken(_ idToken: String?) -> IDTokenProfile {
+        guard let idToken else { return IDTokenProfile() }
+        let parts = idToken.split(separator: ".")
+        guard parts.count >= 2 else { return IDTokenProfile() }
+        var b64 = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        let rem = b64.count % 4
+        if rem != 0 { b64 += String(repeating: "=", count: 4 - rem) }
+        guard let data = Data(base64Encoded: b64),
+              let json = try? JSONValue.parse(data),
+              json.objectValue != nil else { return IDTokenProfile() }
+        let auth = json["https://api.openai.com/auth"]
+        return IDTokenProfile(
+            email: json["email"]?.stringValue,
+            workspace: auth?["chatgpt_account_id"]?.stringValue ?? json["chatgpt_account_id"]?.stringValue,
+            plan: auth?["chatgpt_plan_type"]?.stringValue ?? json["chatgpt_plan_type"]?.stringValue
+        )
     }
 }

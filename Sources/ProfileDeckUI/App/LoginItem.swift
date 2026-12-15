@@ -35,12 +35,10 @@ final class SystemLoginItem: LoginItem {
     }
     static func reload() throws {
         guard installed else { throw GatewayError.unauthorized }
-        do {
-            try service.register()
-        } catch {
-            try? service.unregister()
-            try service.register()
-        }
+        // Always unregister before registering so macOS ServiceManagement replaces
+        // any stale inode bookmark pointing at a pre-upgrade backup bundle.
+        try? service.unregister()
+        try service.register()
     }
     static func settings() { SMAppService.openSystemSettingsLoginItems() }
 }

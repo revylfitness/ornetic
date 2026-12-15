@@ -3,7 +3,8 @@ import GatewayCore
 
 public enum ControlVerb: String, Codable, Sendable {
     case addInstance, readInstance, saveInstance, removeInstance
-    case beginSignIn, finishSignIn, renewAccount
+    case beginSignIn, finishSignIn, cancelSignIn, renewAccount
+    case fetchQuotas, resetCooldown
     case status, setup, start, stop, configure, addAccount, enableAccount, removeAccount, issueKey, revokeKey, revealKey, addManagementKey, setAlias, removeAlias, previewImport, importEasy, restore
 }
 public struct ControlRequest: Codable, Sendable {
@@ -27,15 +28,47 @@ public struct ControlSnapshot: Codable, Sendable {
     public var clients: [ClientDescription] = []
     public var aliases: [String:GatewayAlias] = [:]
     public var renewable = Set<String>(), needsSignIn = Set<String>()
+    public var cooldowns: [String: Date] = [:]
+    public var quotas: [AccountQuota] = []
+    public var signInPending = false
+    public var signInStatus: String?
     public var activity: [GatewayReceipt] = []
     public var instances:[ManagedInstance] = []
     public init() {}
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        configured = try c.decodeIfPresent(Bool.self, forKey: .configured) ?? false
+        atLogin = try c.decodeIfPresent(Bool.self, forKey: .atLogin) ?? false
+        usage = try c.decodeIfPresent(Bool.self, forKey: .usage) ?? false
+        canRevealManagement = try c.decodeIfPresent(Bool.self, forKey: .canRevealManagement) ?? false
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? "Not set up"
+        port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 8317
+        revision = try c.decodeIfPresent(Int.self, forKey: .revision) ?? 0
+        runningPort = try c.decodeIfPresent(Int.self, forKey: .runningPort)
+        generation = try c.decodeIfPresent(String.self, forKey: .generation)
+        instance = try c.decodeIfPresent(String.self, forKey: .instance)
+        policy = try c.decodeIfPresent(RoutingPolicy.self, forKey: .policy) ?? .roundRobin
+        disableCooling = try c.decodeIfPresent(Bool.self, forKey: .disableCooling)
+        accounts = try c.decodeIfPresent([GatewayAccount].self, forKey: .accounts) ?? []
+        clients = try c.decodeIfPresent([ClientDescription].self, forKey: .clients) ?? []
+        aliases = try c.decodeIfPresent([String: GatewayAlias].self, forKey: .aliases) ?? [:]
+        renewable = try c.decodeIfPresent(Set<String>.self, forKey: .renewable) ?? []
+        needsSignIn = try c.decodeIfPresent(Set<String>.self, forKey: .needsSignIn) ?? []
+        cooldowns = try c.decodeIfPresent([String: Date].self, forKey: .cooldowns) ?? [:]
+        quotas = try c.decodeIfPresent([AccountQuota].self, forKey: .quotas) ?? []
+        signInPending = try c.decodeIfPresent(Bool.self, forKey: .signInPending) ?? false
+        signInStatus = try c.decodeIfPresent(String.self, forKey: .signInStatus)
+        activity = try c.decodeIfPresent([GatewayReceipt].self, forKey: .activity) ?? []
+        instances = try c.decodeIfPresent([ManagedInstance].self, forKey: .instances) ?? []
+    }
     public init(image s: GatewayImage) {
+        let now = Date()
         instances=s.remotes ?? []; configured = true; atLogin = s.atLogin; usage = s.usage; canRevealManagement = s.displayManagementKey != nil
         state = "Stopped"; port = s.port; revision = s.revision; policy = s.policy; accounts = s.accounts; instance = s.instance
         clients = s.clients.map(ClientDescription.init); aliases = s.aliases; disableCooling=s.disableCooling
         renewable = Set(s.grants.compactMap{ id,g in !g.pending && g.refreshToken != nil && g.oauthClientID != nil ? id:nil })
-        needsSignIn = Set(s.grants.compactMap{ id,g in (g.pending && s.rotations?[id]?.received==nil) || (g.kind == .oauth && (g.expires ?? .distantFuture)<Date() && !renewable.contains(id)) ? id:nil })
+        needsSignIn = Set(s.grants.compactMap{ id,g in (g.pending && s.rotations?[id]?.received==nil) || (g.kind == .oauth && (g.expires ?? .distantFuture)<now && !renewable.contains(id)) ? id:nil })
+        cooldowns = s.cooldowns.filter { $0.value > now }
     }
 }
 public struct ControlReply: Codable, Sendable {
@@ -90,6 +123,10 @@ public enum GatewayEditor {
                 let id = try field("id"); guard s.rotations?[id] == nil, s.accounts.contains(where:{$0.id == id}), !s.clients.contains(where:{ $0.pinnedAccount == id && $0.enabled }) else { throw GatewayError.conflict }
                 s.accounts.removeAll { $0.id == id }; s.grants[id] = nil; s.cooldowns[id] = nil
                 for i in s.clients.indices where s.clients[i].pinnedAccount == id { s.clients[i].pinnedAccount = nil }
+            case .resetCooldown:
+                let id = try field("id")
+                if id == "*" { s.cooldowns.removeAll() }
+                else { guard s.accounts.contains(where: { $0.id == id }) else { throw GatewayError.invalid }; s.cooldowns[id] = nil }
             case .setAlias: s.aliases[try field("name")] = .init(try field("model"),effort:f["effort"])
             case .removeAlias: s.aliases[try field("name")] = nil
             default: throw GatewayError.unsupported

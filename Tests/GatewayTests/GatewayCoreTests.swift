@@ -1,6 +1,7 @@
 import XCTest
 import Foundation
 import GatewayCore
+import GatewayControl
 @testable import GatewayRuntime
 
 final class GatewayCoreTests: XCTestCase {
@@ -121,4 +122,135 @@ extension GatewayCoreTests {
         let unreported = GatewayAccount(id: "g.json", index: "g", name: "g", provider: .xai, models: nil)
         XCTAssertNil(GatewayApplication.reportedModels(for: unreported))
     }
+
+    func testAccountQuotaParsesClaudeAndCodexPayloads() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let claudeJSON = Data(#"""
+        {
+          "five_hour": {"utilization": 28.5, "resets_at": "2026-12-15T04:30:00.123456+00:00"},
+          "seven_day": {"utilization": 64, "resets_at": "2026-12-20T00:00:00Z"},
+          "seven_day_sonnet": {"utilization": 0, "resets_at": null},
+          "seven_day_opus": {"utilization": 12.2, "resets_at": "2026-12-20T00:00:00Z"}
+        }
+        """#.utf8)
+        let cq = AccountQuota.parse(accountID: "c1", provider: .claude, data: claudeJSON, fetchedAt: now)
+        XCTAssertNil(cq.error)
+        XCTAssertEqual(cq.windows.map(\.id), ["5h", "7d", "7d_opus"])
+        XCTAssertEqual(cq.windows[0].usedPercent, 28.5, accuracy: 0.01)
+        XCTAssertNotNil(cq.windows[0].resetsAt)
+        XCTAssertEqual(cq.windows[1].usedPercent, 64, accuracy: 0.01)
+
+        let codexJSON = Data(#"""
+        {
+          "plan_type": "pro",
+          "rate_limit": {
+            "primary_window": {"used_percent": 15, "limit_window_seconds": 18000, "reset_at": 1800010000},
+            "secondary_window": {"used_percent": 42.5, "limit_window_seconds": 604800, "reset_after_seconds": 86400}
+          }
+        }
+        """#.utf8)
+        let oq = AccountQuota.parse(accountID: "o1", provider: .codex, data: codexJSON, fetchedAt: now)
+        XCTAssertNil(oq.error)
+        XCTAssertEqual(oq.plan, "pro")
+        XCTAssertEqual(oq.windows.map(\.label), ["5-hour", "7-day"])
+        XCTAssertEqual(oq.windows[0].usedPercent, 15, accuracy: 0.01)
+        XCTAssertEqual(oq.windows[0].resetsAt, Date(timeIntervalSince1970: 1_800_010_000))
+        XCTAssertEqual(oq.windows[1].resetsAt, now.addingTimeInterval(86_400))
+    }
+
+    func testUsageSummaryAggregatesByWindowAccountAndModel() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let a1 = GatewayAccount(id: "a1", index: "i1", name: "sean@revyl.net", provider: .claude, models: nil)
+        let a2 = GatewayAccount(id: "a2", index: "i2", name: "codex@duck.com", provider: .codex, models: nil)
+
+        var m1 = GatewayMeter(); m1.input = 1000; m1.output = 500; m1.cacheRead = 3000
+        var m2 = GatewayMeter(); m2.input = 200; m2.output = 100; m2.reasoning = 50
+
+        var r1 = GatewayReceipt(operation: "/v1/messages", account: "a1", model: "claude-sonnet-5-5", status: 200, outcome: "completed", generation: "g")
+        r1.at = now.addingTimeInterval(-60); r1.meter = m1
+
+        var r2 = GatewayReceipt(operation: "/v1/responses", account: "a2", model: "gpt-6.1-sol", status: 429, outcome: "refused", generation: "g")
+        r2.at = now.addingTimeInterval(-2 * 86_400); r2.meter = m2
+
+        var rHub = GatewayReceipt(operation: "hub.usage", account: "a1", model: nil, status: 200, outcome: "received", generation: "g")
+        rHub.at = now.addingTimeInterval(-30)
+
+        let week = GatewayUsageSummary.build(from: [r1, r2, rHub], accounts: [a1, a2], window: .week, now: now, calendar: cal)
+        XCTAssertEqual(week.total.requests, 2)
+        XCTAssertEqual(week.total.errors, 1)
+        XCTAssertEqual(week.total.totalTokens, 4850)
+        XCTAssertEqual(week.hubPolls, 1)
+        XCTAssertEqual(week.byAccount.map(\.label), ["sean@revyl.net", "codex@duck.com"])
+        XCTAssertEqual(week.byModel.map(\.label), ["claude-sonnet-5-5", "gpt-6.1-sol"])
+        XCTAssertEqual(week.total.cacheHitRate ?? 0, 3000.0 / 4200.0, accuracy: 0.001)
+
+        let today = GatewayUsageSummary.build(from: [r1, r2, rHub], accounts: [a1, a2], window: .today, now: now, calendar: cal)
+        XCTAssertEqual(today.total.requests, 1)
+        XCTAssertEqual(today.total.errors, 0)
+        XCTAssertEqual(GatewayUsageSummary.formatTokens(1_250_000), "1.2M")
+        XCTAssertEqual(GatewayUsageSummary.formatTokens(45_300), "45.3K")
+
+        let dup1 = GatewayAccount(id: "d1", index: "di1", name: "same@duck.com", provider: .claude, models: nil)
+        let dup2 = GatewayAccount(id: "d2", index: "di2", name: "same@duck.com", provider: .codex, models: nil)
+        XCTAssertEqual(GatewayUsageSummary.accountDisplayNames([dup1, dup2]), ["d1": "same@duck.com (Claude)", "d2": "same@duck.com (Codex)"])
+    }
+
+    func testResetCooldownAndOAuthDefaultsAndCallbackListener() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ornetic-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vault = try GatewayVault.rehearsal(root)
+        _ = try vault.bootstrap(port: 0)
+        let saved = try vault.change { s in
+            let a = GatewayAccount(id: "c1", index: "i1", name: "Claude 1", provider: .claude, models: nil)
+            s.accounts.append(a)
+            s.grants[a.id] = .init(.oauth, token: "tok")
+            s.cooldowns[a.id] = Date().addingTimeInterval(120)
+        }
+        XCTAssertEqual(ControlSnapshot(image: saved).cooldowns.count, 1)
+        _ = try GatewayEditor.edit(.init(.resetCooldown, revision: saved.revision, fields: ["id": "c1"]), vault: vault)
+        XCTAssertTrue(try vault.read().cooldowns.isEmpty)
+
+        XCTAssertEqual(OAuthChallenge.defaultClientID(for: .claude), "9d1c250a-e61b-44d9-88ed-5944d1962f5e")
+        XCTAssertEqual(OAuthChallenge.defaultClientID(for: .codex), "app_EMoamEEZ73f0CkXaXp7hrann")
+        XCTAssertEqual(OAuthChallenge.defaultRedirect(for: .claude), "http://localhost:54545/callback")
+        XCTAssertEqual(OAuthChallenge.defaultRedirect(for: .codex), "http://localhost:1455/auth/callback")
+
+        // Verify JWT ID token decoding
+        let payload = Data(#"{"email":"user@example.test","https://api.openai.com/auth":{"chatgpt_account_id":"ws-42","chatgpt_plan_type":"pro"}}"#.utf8)
+            .base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let decoded = ProviderOAuth.decodeIDToken("hdr.\(payload).sig")
+        XCTAssertEqual(decoded, .init(email: "user@example.test", workspace: "ws-42", plan: "pro"))
+
+        // Verify automatic localhost OAuth callback listener on a random free port
+        let probePort = Int.random(in: 41000...49000)
+        let challenge = try OAuthChallenge(provider: .claude, clientID: "test-client", redirect: "http://localhost:\(probePort)/callback")
+        let exp = expectation(description: "callback received")
+        let box = LockedBox()
+        let listener = try OAuthCallbackListener(challenge: challenge) { fullURL in
+            box.set(fullURL)
+            exp.fulfill()
+        }
+        defer { listener.stop() }
+
+        let badURL = URL(string: "http://127.0.0.1:\(listener.boundPort)/callback?code=abc&state=wrong")!
+        let (_, badResp) = try await URLSession.shared.data(from: badURL)
+        XCTAssertEqual((badResp as? HTTPURLResponse)?.statusCode, 400)
+        XCTAssertNil(box.get())
+
+        let goodURL = URL(string: "http://127.0.0.1:\(listener.boundPort)/callback?code=abc123&state=\(challenge.state)")!
+        let (goodBody, goodResp) = try await URLSession.shared.data(from: goodURL)
+        XCTAssertEqual((goodResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertTrue(String(decoding: goodBody, as: UTF8.self).contains("Sign-in complete"))
+        await fulfillment(of: [exp], timeout: 3)
+        XCTAssertEqual(try challenge.code(in: XCTUnwrap(box.get())), "abc123")
+    }
+}
+
+private final class LockedBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: String?
+    func set(_ v: String) { lock.lock(); value = v; lock.unlock() }
+    func get() -> String? { lock.lock(); defer { lock.unlock() }; return value }
 }

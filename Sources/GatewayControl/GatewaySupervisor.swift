@@ -14,10 +14,103 @@ public actor GatewaySupervisor {
     private var explanation: String?
     private var launchTask: Task<Void,Never>?
     private var oauthTransport:ProviderTransport?
-    private var challenge:(OAuthChallenge,String,[String])?
-    private func oauth() throws -> ProviderOAuth {
+    private var challenge:(challenge:OAuthChallenge,name:String,models:[String],replaceID:String?)?
+    private var callbackListener:OAuthCallbackListener?
+    private var signInStatus:String?
+    private var cachedQuotas:[String:AccountQuota] = [:]
+    private func transport() throws -> ProviderTransport {
         if oauthTransport == nil {oauthTransport=try ProviderTransport(fixture:fixture)}
-        guard let oauthTransport else {throw GatewayError.unavailable};return try ProviderOAuth(vault:vault,transport:oauthTransport)
+        guard let oauthTransport else {throw GatewayError.unavailable};return oauthTransport
+    }
+    private func oauth() throws -> ProviderOAuth {
+        return try ProviderOAuth(vault:vault,transport:try transport())
+    }
+    private func stopSignInListener() {
+        callbackListener?.stop()
+        callbackListener = nil
+    }
+    private func completeSignIn(callback: String) async throws -> String {
+        guard let pending = challenge else { throw GatewayError.invalid }
+        _ = try pending.challenge.code(in: callback)
+        stopSignInListener()
+        try GatewayHandoff(vault).ordinary { challenge = nil }
+        let grant = try await oauth().complete(pending.challenge, callback: callback)
+        let profile = ProviderOAuth.decodeIDToken(grant.idToken)
+        let resolvedName: String = {
+            let trimmed = pending.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, trimmed.lowercased() != pending.challenge.provider.title.lowercased() { return trimmed }
+            return profile.email ?? (trimmed.isEmpty ? pending.challenge.provider.title : trimmed)
+        }()
+        try vault.change { img in
+            if let replaceID = pending.replaceID, let idx = img.accounts.firstIndex(where: { $0.id == replaceID && $0.provider == pending.challenge.provider }) {
+                if let email = profile.email { img.accounts[idx].email = email }
+                if let workspace = profile.workspace { img.accounts[idx].workspace = workspace }
+                if let plan = profile.plan { img.accounts[idx].plan = plan }
+                img.grants[replaceID] = grant
+                img.cooldowns[replaceID] = nil
+                img.rotations?[replaceID] = nil
+            } else {
+                var account = GatewayAccount(
+                    id: UUID().uuidString,
+                    index: UUID().uuidString,
+                    name: resolvedName,
+                    provider: pending.challenge.provider,
+                    models: pending.models.isEmpty ? nil : pending.models
+                )
+                account.email = profile.email
+                account.workspace = profile.workspace
+                account.plan = profile.plan
+                img.accounts.append(account)
+                img.grants[account.id] = grant
+            }
+        }
+        signInStatus = pending.replaceID != nil ? "Account re-authenticated." : "Account connected."
+        return signInStatus!
+    }
+    private func handleAutomaticCallback(_ callback: String) async {
+        do {
+            _ = try await completeSignIn(callback: callback)
+        } catch {
+            stopSignInListener()
+            signInStatus = (error as? GatewayError)?.rawValue ?? "Sign-in could not be completed."
+        }
+    }
+    private func fetchAllQuotas() async throws {
+        let img = try vault.read()
+        let client = try transport()
+        let oauthHelper = try oauth()
+        let activeIDs = Set(img.accounts.map(\.id))
+        cachedQuotas = cachedQuotas.filter { activeIDs.contains($0.key) }
+
+        var resolved: [(GatewayAccount, GatewayGrant)] = []
+        for account in img.accounts where account.enabled && [.claude, .codex].contains(account.provider) {
+            guard var grant = img.grants[account.id] else { continue }
+            if grant.kind == .oauth,
+               !grant.pending,
+               let expiry = grant.expires,
+               expiry < Date().addingTimeInterval(45),
+               grant.refreshToken != nil,
+               grant.oauthClientID != nil {
+                if let renewed = try? await oauthHelper.renew(account.id) {
+                    grant = renewed
+                }
+            }
+            resolved.append((account, grant))
+        }
+
+        let results = await withTaskGroup(of: AccountQuota.self, returning: [AccountQuota].self) { group in
+            for (account, grant) in resolved {
+                group.addTask {
+                    await QuotaFetcher.fetch(account: account, grant: grant, transport: client)
+                }
+            }
+            var out: [AccountQuota] = []
+            for await item in group { out.append(item) }
+            return out
+        }
+        for item in results {
+            cachedQuotas[item.id] = item
+        }
     }
     private var bootstrapped = false
     private struct Intent: Codable { var session: String; var running: Bool }
@@ -86,7 +179,10 @@ public actor GatewaySupervisor {
                ready.pid==p.processIdentifier,ready.instance==s.instance,ListenerInspection.inspect(port:ready.port,worker:p.processIdentifier).owner == .ornetic { view.state="Running";view.generation=ready.generation;view.runningPort=ready.port }
             else {view.state="Starting"}
         } else if let explanation { view.state=explanation }
-        view.activity = Array((try GatewayRecords(vault).list()).reversed())
+        view.activity = Array((try GatewayRecords(vault).list(limit: 2000)).reversed())
+        view.quotas = s.accounts.compactMap { cachedQuotas[$0.id] }
+        view.signInPending = challenge != nil
+        view.signInStatus = signInStatus
         return view
     }
     public func perform(_ r: ControlRequest) async -> ControlReply {
@@ -118,23 +214,54 @@ public actor GatewaySupervisor {
                 }
             case .beginSignIn:
                 let img=try vault.read()
-                guard img.revision==r.revision,let p=GatewayProvider(rawValue:r.fields["provider"] ?? ""),let client=r.fields["clientID"],
-                      let name=r.fields["name"],!name.isEmpty,name.count<=256 else {throw GatewayError.invalid}
-                let redirect=r.fields["redirect"] ?? (p == .claude ? "http://localhost:54545/callback":"http://localhost:1455/auth/callback")
-                let c=try OAuthChallenge(provider:p,clientID:client,redirect:redirect)
-                let models=(r.fields["models"] ?? "").split(separator:",").map{String($0).trimmingCharacters(in:.whitespaces)}
-                guard r.fields["replace"] == nil else {throw GatewayError.unsupported}
-                try GatewayHandoff(vault).ordinary { challenge=(c,name,models) }
-                value=c.authorization.absoluteString;message="Complete sign-in in your browser, then paste the redirected address."
-            case .finishSignIn:
-                guard let (c,name,models)=challenge,let callback=r.fields["callback"] else {throw GatewayError.invalid}
-                _ = try c.code(in:callback);try GatewayHandoff(vault).ordinary {challenge=nil}
-                let grant=try await oauth().complete(c,callback:callback)
-                try vault.change { img in
-                    let account=GatewayAccount(id:UUID().uuidString,index:UUID().uuidString,name:name,provider:c.provider,models:models.isEmpty ? nil:models)
-                    img.accounts.append(account);img.grants[account.id]=grant
+                guard img.revision==r.revision, let p=GatewayProvider(rawValue:r.fields["provider"] ?? "") else {throw GatewayError.invalid}
+                let rawClient = r.fields["clientID"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let client = rawClient.isEmpty ? (OAuthChallenge.defaultClientID(for: p) ?? "") : rawClient
+                guard !client.isEmpty else { throw GatewayError.invalid }
+                let rawName = r.fields["name"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let replaceID = r.fields["replace"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedReplaceID: String?
+                if let replaceID, !replaceID.isEmpty {
+                    guard img.accounts.contains(where: { $0.id == replaceID && $0.provider == p }) else { throw GatewayError.invalid }
+                    resolvedReplaceID = replaceID
+                } else {
+                    resolvedReplaceID = nil
                 }
-                message="Account connected."
+                let name = rawName.isEmpty ? (img.accounts.first { $0.id == resolvedReplaceID }?.name ?? p.title) : rawName
+                guard name.count <= 256 else { throw GatewayError.invalid }
+                let rawRedirect = r.fields["redirect"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let redirect = rawRedirect.isEmpty ? (OAuthChallenge.defaultRedirect(for: p) ?? "") : rawRedirect
+                let c=try OAuthChallenge(provider:p,clientID:client,redirect:redirect)
+                let models=(r.fields["models"] ?? "").split(separator:",").map{String($0).trimmingCharacters(in:.whitespaces)}.filter{!$0.isEmpty}
+                stopSignInListener()
+                signInStatus = nil
+                try GatewayHandoff(vault).ordinary { challenge=(c,name,models,resolvedReplaceID) }
+                var listening = false
+                if !vault.isRehearsal {
+                    if let listener = try? OAuthCallbackListener(challenge: c, onCallback: { [weak self] callbackURL in
+                        Task { await self?.handleAutomaticCallback(callbackURL) }
+                    }) {
+                        callbackListener = listener
+                        listening = true
+                    }
+                }
+                value = c.authorization.absoluteString
+                if listening {
+                    signInStatus = "Waiting for browser sign-in…"
+                    message = "Finish signing in in your browser — Ornetic will connect automatically."
+                } else {
+                    message = "Complete sign-in in your browser, then paste the redirected address."
+                }
+            case .finishSignIn:
+                guard let callback=r.fields["callback"] else {throw GatewayError.invalid}
+                message = try await completeSignIn(callback: callback)
+            case .cancelSignIn:
+                stopSignInListener()
+                challenge = nil
+                signInStatus = nil
+                message = "Sign-in cancelled."
+            case .fetchQuotas:
+                try await fetchAllQuotas()
             case .renewAccount:
                 guard let id=r.fields["id"],try vault.read().revision==r.revision else {throw GatewayError.conflict}
                 _=try await oauth().renew(id);message="Account renewed."

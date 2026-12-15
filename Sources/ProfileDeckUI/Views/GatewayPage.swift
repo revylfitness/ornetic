@@ -14,7 +14,11 @@ import GatewayCore
     @State private var easyPort: Int?
     @State private var installed = false
     @State private var attemptedReload = false
+    @State private var refreshingQuotas = false
+    @State private var lastQuotaFetch: Date?
     private var address: String { "http://127.0.0.1:\(state.runningPort ?? state.port)" }
+    private var quotasByID: [String: AccountQuota] { Dictionary(uniqueKeysWithValues: state.quotas.map { ($0.id, $0) }) }
+    private var quotaEligibleAccounts: [GatewayAccount] { state.accounts.filter { $0.enabled && [.claude, .codex].contains($0.provider) } }
     var body: some View {
         Form {
             Section {
@@ -37,6 +41,56 @@ import GatewayCore
                 if isDemo { Text("The Local API is off in Demo.") }
                 else if !installed { Text("Open the installed Ornetic app to set up its background service.") }
                 else if state.runningPort != nil { Text("Apps can keep using this address when you quit Ornetic.") }
+            }
+            if state.configured, !quotaEligibleAccounts.isEmpty {
+                Section {
+                    ForEach(quotaEligibleAccounts) { account in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(account.name)
+                                    .font(.callout.weight(.medium))
+                                Text(quotaProviderBadge(account))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Color.secondary.opacity(0.14), in: Capsule())
+                                Spacer()
+                                if let until = state.cooldowns[account.id], until > Date() {
+                                    CooldownBadge(until: until) {
+                                        Task { _ = await run(.init(.resetCooldown, revision: state.revision, fields: ["id": account.id])) }
+                                    }
+                                }
+                            }
+                            if let quota = quotasByID[account.id] {
+                                QuotaBarsView(quota: quota)
+                            } else if refreshingQuotas {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("Click Refresh to load live quota.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 3)
+                    }
+                } header: {
+                    HStack {
+                        Text("Account Quotas")
+                        Spacer()
+                        if refreshingQuotas {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Button("Refresh") { Task { await refreshQuotas() } }
+                                .controlSize(.mini)
+                                .buttonStyle(.link)
+                        }
+                    }
+                } footer: {
+                    if let updated = state.quotas.map(\.fetchedAt).max() {
+                        Text("Updated \(updated.formatted(date: .omitted, time: .shortened)).")
+                    }
+                }
             }
             Section("Connections") {
                 link("T3 Code Hub","chart.bar.xaxis",.hub)
@@ -68,7 +122,17 @@ import GatewayCore
                             reply = await GatewayClientConnection.perform(.init(.status))
                         }
                     }
-                    if let s = reply.snapshot { state = s; attemptedReload = false }
+                    if let s = reply.snapshot {
+                        state = s
+                        attemptedReload = false
+                        let shouldAutoFetch = s.configured
+                            && s.accounts.contains { $0.enabled && [.claude, .codex].contains($0.provider) }
+                            && !refreshingQuotas
+                            && (lastQuotaFetch == nil || Date().timeIntervalSince(lastQuotaFetch!) > 120)
+                        if shouldAutoFetch {
+                            Task { await refreshQuotas() }
+                        }
+                    }
                     else if let e = reply.error { state.state = e }
                 }
                 else if GatewayRegistration.needsApproval { state.state="Allow Ornetic in Login Items" }
@@ -105,9 +169,30 @@ import GatewayCore
         }
         guard !isDemo,GatewayRegistration.enabled else {return .init(error:"Set up the Local API in the installed Ornetic app first.")}
         working=true; defer {working=false}
-        let reply=await GatewayClientConnection.perform(r); if let s=reply.snapshot {state=s};notice=reply.error ?? reply.message ?? "";return reply
+        var reply=await GatewayClientConnection.perform(r)
+        if (reply.snapshot == nil || reply.error == GatewayError.unauthorized.rawValue), !isDemo, GatewayRegistration.installed {
+            if (try? GatewayRegistration.reload()) != nil {
+                try? await Task.sleep(for: .milliseconds(500))
+                reply = await GatewayClientConnection.perform(r)
+            }
+        }
+        if let s=reply.snapshot {state=s};notice=reply.error ?? reply.message ?? "";return reply
     }
     private func act(_ v:ControlVerb) async { _ = await run(.init(v,revision:state.revision)) }
+    private func quotaProviderBadge(_ account: GatewayAccount) -> String {
+        let plan = quotasByID[account.id]?.plan ?? account.plan
+        if let plan, !plan.isEmpty { return "\(account.provider.title) · \(plan.capitalized)" }
+        return account.provider.title
+    }
+    private func refreshQuotas() async {
+        guard !isDemo, GatewayRegistration.enabled, !refreshingQuotas else { return }
+        refreshingQuotas = true
+        lastQuotaFetch = Date()
+        defer { refreshingQuotas = false }
+        let reply = await GatewayClientConnection.perform(.init(.fetchQuotas))
+        if let s = reply.snapshot { state = s }
+        else if let err = reply.error { notice = err }
+    }
 }
 private enum GatewaySheet: String, Identifiable { case hub, connect, clients, accounts, activity, settings, migration, instances
     var id:String {rawValue}
@@ -136,8 +221,12 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
     @State private var clientID=""
     @State private var callback=""
     @State private var redirect=""
-    @State private var signingIn=false
+    @State private var signingIn=true
     @State private var authorizing=false
+    @State private var replaceAccountID:String?=nil
+    @State private var showAdvancedOAuth=false
+    @State private var showManualCallback=false
+    @State private var refreshingQuotas=false
     @State private var remoteMode=false
     @State private var profileMode=false
     @State private var adding=false
@@ -167,8 +256,35 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
                 }
                 if !note.isEmpty { Section { Text(note).foregroundStyle(.secondary).textSelection(.enabled) } }
             }.formStyle(.grouped)
-        }.frame(width:530,height:505)
-        .onChange(of:which){_,next in note="";name=next == .clients && appChoice != "Other app" ? appChoice:"";secret="";callback="";adding=false;authorizing=false }
+        }.frame(width:560,height:560)
+        .onChange(of:which){_,next in note="";name=next == .clients && appChoice != "Other app" ? appChoice:"";secret="";callback="";adding=false;authorizing=false;replaceAccountID=nil;showAdvancedOAuth=false;showManualCallback=false }
+        .onChange(of:state.signInPending){wasPending,isPending in
+            if authorizing && wasPending && !isPending {
+                authorizing = false
+                adding = false
+                replaceAccountID = nil
+                callback = ""
+                name = ""
+                note = state.signInStatus ?? "Account connected."
+            }
+        }
+        .task(id: authorizing) {
+            guard authorizing, !demo else { return }
+            while !Task.isCancelled && authorizing {
+                try? await Task.sleep(for: .seconds(1))
+                guard authorizing else { break }
+                let reply = await send(.init(.status))
+                if let snap = reply.snapshot, !snap.signInPending {
+                    authorizing = false
+                    adding = false
+                    replaceAccountID = nil
+                    callback = ""
+                    name = ""
+                    note = snap.signInStatus ?? "Account connected."
+                    break
+                }
+            }
+        }
         .task {guard !demo else{return}; let choices=profiles;routes=await Task.detached{choices.map{GatewayProfileRoute.read(name:$0.0,directory:URL(fileURLWithPath:$0.1),codex:$0.2)}}.value}
         .onAppear {port=String(state.port)}
         .confirmationDialog(which == .clients ? "Revoke this key?" : "Remove this account?",isPresented:Binding(get:{removal != nil},set:{if !$0 {removal=nil}}),presenting:removal) { id in
@@ -239,46 +355,133 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
             Section("Issue a key") { TextField("App name",text:$name);Button("Create and Copy Key"){invoke(.issueKey,["name":name],copy:true)}.disabled(!state.configured || name.isEmpty || busy) }
         }
     }
+    private var panelQuotasByID: [String: AccountQuota] {
+        Dictionary(uniqueKeysWithValues: state.quotas.map { ($0.id, $0) })
+    }
     var accounts:some View {
         Group {
-            Section("Accounts") {
+            Section {
                 if state.accounts.isEmpty {Text("No providers added.").foregroundStyle(.secondary)}
-                ForEach(state.accounts){ a in HStack{
-                    VStack(alignment:.leading){Text(a.name);Text(a.provider.title).font(.caption).foregroundStyle(.secondary)};Spacer()
-                    if state.needsSignIn.contains(a.id) {Text("Sign-in required").foregroundStyle(.secondary)}
-                    if state.renewable.contains(a.id) {Button("Renew"){invoke(.renewAccount,["id":a.id])}}
-                    Toggle("Enabled",isOn:Binding(get:{a.enabled},set:{invoke(.enableAccount,["id":a.id,"enabled":String($0)])})).labelsHidden().accessibilityLabel("Enable "+a.name)
-                    Button(role:.destructive){removal=a.id} label:{Image(systemName:"minus.circle")}.accessibilityLabel("Remove "+a.name)
-                } }
-                Button("Add Provider…"){adding.toggle()}
+                ForEach(state.accounts){ a in
+                    VStack(alignment:.leading,spacing:6) {
+                        HStack {
+                            VStack(alignment:.leading,spacing:2){
+                                Text(a.name)
+                                HStack(spacing:6) {
+                                    Text(a.provider.title)
+                                    if let plan = panelQuotasByID[a.id]?.plan ?? a.plan, !plan.isEmpty {
+                                        Text("· \(plan.capitalized)")
+                                    }
+                                }.font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if state.needsSignIn.contains(a.id) {
+                                Text("Sign-in required").font(.caption).foregroundStyle(.orange)
+                            }
+                            if [.claude, .codex].contains(a.provider) {
+                                Button(state.needsSignIn.contains(a.id) ? "Sign In…" : "Re-sign In…") {
+                                    provider = a.provider
+                                    name = a.name
+                                    replaceAccountID = a.id
+                                    signingIn = true
+                                    adding = true
+                                    beginSignIn(replace: a.id)
+                                }
+                                .controlSize(.small)
+                                .disabled(!state.configured || busy)
+                            }
+                            if state.renewable.contains(a.id) {
+                                Button("Renew"){invoke(.renewAccount,["id":a.id])}
+                                    .controlSize(.small)
+                                    .disabled(busy)
+                            }
+                            Toggle("Enabled",isOn:Binding(get:{a.enabled},set:{invoke(.enableAccount,["id":a.id,"enabled":String($0)])})).labelsHidden().accessibilityLabel("Enable "+a.name)
+                            Button(role:.destructive){removal=a.id} label:{Image(systemName:"minus.circle")}.accessibilityLabel("Remove "+a.name)
+                        }
+                        if let until = state.cooldowns[a.id], until > Date() {
+                            CooldownBadge(until: until) {
+                                invoke(.resetCooldown, ["id": a.id])
+                            }
+                        }
+                        if a.enabled, let quota = panelQuotasByID[a.id] {
+                            QuotaBarsView(quota: quota)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                Button(adding ? "Hide Add Provider" : "Add Provider…"){
+                    adding.toggle()
+                    if adding { replaceAccountID = nil; signingIn = [.claude, .codex].contains(provider) }
+                }
+            } header: {
+                HStack {
+                    Text("Accounts")
+                    Spacer()
+                    if state.configured && state.accounts.contains(where: { $0.enabled && [.claude, .codex].contains($0.provider) }) {
+                        if refreshingQuotas {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Button("Refresh Quotas") { refreshPanelQuotas() }
+                                .controlSize(.mini)
+                                .buttonStyle(.link)
+                        }
+                    }
+                }
             }
-            if adding {Section("Provider credentials") {
-                Picker("Provider",selection:$provider){ ForEach(GatewayProvider.allCases,id:\.self){Text($0.title).tag($0)} }
-                TextField("Name",text:$name)
-                if [.claude,.codex].contains(provider) {
-                    Picker("Connection",selection:$signingIn){Text("API key").tag(false);Text("Browser sign-in").tag(true)}.pickerStyle(.segmented)
+            if adding {Section(replaceAccountID != nil ? "Re-authenticate \(provider.title)" : "Add provider") {
+                if replaceAccountID == nil {
+                    Picker("Provider",selection:$provider){ ForEach(GatewayProvider.allCases,id:\.self){Text($0.title).tag($0)} }
+                    TextField("Label (optional for OAuth)",text:$name)
+                    if [.claude,.codex].contains(provider) {
+                        Picker("Connection",selection:$signingIn){Text("Browser sign-in").tag(true);Text("API key").tag(false)}.pickerStyle(.segmented)
+                    }
                 }
                 if signingIn && [.claude,.codex].contains(provider) {
-                    TextField("Registered OAuth client ID",text:$clientID)
-                    TextField("Redirect URL",text:$redirect,prompt:Text(provider == .codex ? "http://localhost:1455/auth/callback":"http://localhost:54545/callback"))
                     if authorizing {
-                        SecureField("Redirected address from the browser",text:$callback)
-                        Button("Finish Sign-In"){invoke(.finishSignIn,["callback":callback]);callback="";authorizing=false}.disabled(callback.isEmpty || busy)
-                    } else {Button("Continue in Browser…"){beginSignIn()}.disabled(clientID.isEmpty || name.isEmpty || !state.configured || busy)}
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(state.signInStatus ?? "Waiting for browser sign-in…")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Cancel") { cancelSignIn() }
+                                .controlSize(.small)
+                        }
+                        DisclosureGroup("Paste callback URL manually", isExpanded: $showManualCallback) {
+                            SecureField("Redirected address from the browser",text:$callback)
+                            Button("Finish Sign-In"){
+                                invoke(.finishSignIn,["callback":callback])
+                                callback=""
+                                authorizing=false
+                                adding=false
+                                replaceAccountID=nil
+                            }.disabled(callback.isEmpty || busy)
+                        }
+                        .font(.caption)
+                    } else {
+                        Button("Sign in with \(provider.title)…") { beginSignIn(replace: replaceAccountID) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!state.configured || busy)
+                        Text("Opens \(provider == .claude ? "claude.ai" : "auth.openai.com") in your browser and captures the localhost callback automatically.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        DisclosureGroup("Advanced OAuth settings", isExpanded: $showAdvancedOAuth) {
+                            TextField("OAuth client ID (default built-in)", text: $clientID)
+                            TextField("Redirect URL", text: $redirect, prompt: Text(provider == .codex ? "http://localhost:1455/auth/callback" : "http://localhost:54545/callback"))
+                            TextField("Model IDs, separated by commas (optional)", text: $models)
+                        }
+                        .font(.caption)
+                    }
                 } else {
-                SecureField("Provider credential",text:$secret);TextField("Model IDs, separated by commas",text:$models)
-                Button("Add Account"){invoke(.addAccount,["name":name,"provider":provider.rawValue,"kind":kind.rawValue,"token":secret,"models":models]);secret=""}.disabled(name.isEmpty || secret.isEmpty || !state.configured || busy)
+                    SecureField("Provider credential",text:$secret)
+                    TextField("Model IDs, separated by commas (optional)",text:$models)
+                    Button("Add Account"){invoke(.addAccount,["name":name,"provider":provider.rawValue,"kind":kind.rawValue,"token":secret,"models":models]);secret="";adding=false}.disabled(name.isEmpty || secret.isEmpty || !state.configured || busy)
                 }
             }}
         }
     }
     var activity:some View {
-        Section("Recent requests") {TextField("Filter by model or result",text:$filter)
-            if state.activity.isEmpty {Text(state.usage ? "No requests recorded yet." : "Usage collection is off.").foregroundStyle(.secondary)}
-            ForEach(state.activity.filter{filter.isEmpty || [$0.model ?? "",$0.outcome,$0.operation].joined(separator:" ").localizedCaseInsensitiveContains(filter)}){ row in
-                LabeledContent(row.model ?? row.operation){VStack(alignment:.trailing){Text(row.outcome);if let input=row.meter?.input,let output=row.meter?.output {Text("\(input) in · \(output) out").font(.caption)};Text(row.at.formatted()).font(.caption).foregroundStyle(.secondary)}}
-            }
-        }
+        GatewayActivityDashboard(state: state, filter: $filter)
     }
     var settings:some View {
         Group {
@@ -361,16 +564,33 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
             busy=false
         }
     }
-    private func beginSignIn() {
+    private func beginSignIn(replace: String? = nil) {
         guard !busy else{return};busy=true
         Task {
-            var f=["provider":provider.rawValue,"clientID":clientID,"name":name,"models":models]
-            if !redirect.isEmpty {f["redirect"]=redirect}
+            var f = ["provider": provider.rawValue, "name": name, "models": models]
+            if !clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { f["clientID"] = clientID }
+            if !redirect.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { f["redirect"] = redirect }
+            if let replace, !replace.isEmpty { f["replace"] = replace }
             let r=await send(.init(.beginSignIn,revision:state.revision,fields:f))
             if let v=r.value,let u=URL(string:v),u.scheme=="https",["claude.ai","auth.openai.com"].contains(u.host),NSWorkspace.shared.open(u) {
                 authorizing=true;note=r.message ?? ""
             } else {note=r.error ?? "The sign-in page could not be opened."}
             busy=false
+        }
+    }
+    private func cancelSignIn() {
+        authorizing = false
+        replaceAccountID = nil
+        callback = ""
+        invoke(.cancelSignIn, [:])
+    }
+    private func refreshPanelQuotas() {
+        guard !refreshingQuotas else { return }
+        refreshingQuotas = true
+        Task {
+            let r = await send(.init(.fetchQuotas))
+            if let err = r.error { note = err }
+            refreshingQuotas = false
         }
     }
     func copyRow(_ label:String,_ value:String)->some View { HStack{Text(label);Spacer();Text(value.isEmpty ? "Not available" : value).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(2);if !value.isEmpty{ Button {copyText(value)} label:{Image(systemName:"doc.on.doc")}.buttonStyle(.borderless).accessibilityLabel("Copy "+label) }} }

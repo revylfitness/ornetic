@@ -38,7 +38,35 @@ public enum GatewayCLI {
             if let m = r.message { print(m) }
             return 0
         }
-        guard args.count == 1, let v=ControlVerb(rawValue:args[0]), [.status,.start,.stop,.restore].contains(v) else { print("Usage: pdctl gateway status | inspect | import [--port N] | start | stop | restore");return 2 }
+        if args == ["quotas"] {
+            let r = await GatewayClientConnection.perform(.init(.fetchQuotas))
+            if let error = r.error { print(error); return 1 }
+            guard let s = r.snapshot else { print("No gateway state available."); return 1 }
+            let byID = Dictionary(uniqueKeysWithValues: s.quotas.map { ($0.id, $0) })
+            let rel = RelativeDateTimeFormatter()
+            rel.unitsStyle = .abbreviated
+            for a in s.accounts where a.enabled {
+                print("\(a.name) (\(a.provider.title))")
+                if let until = s.cooldowns[a.id], until > Date() {
+                    print("  cooldown: until \(rel.localizedString(for: until, relativeTo: Date()))")
+                }
+                if let q = byID[a.id] {
+                    if let err = q.error {
+                        print("  error: \(err)")
+                    } else {
+                        for w in q.windows {
+                            let pct = Int(w.usedPercent.rounded())
+                            let reset = w.resetsAt.map { " · resets \(rel.localizedString(for: $0, relativeTo: Date()))" } ?? ""
+                            print("  \(w.label): \(pct)%\(reset)")
+                        }
+                    }
+                } else {
+                    print("  (no quota data)")
+                }
+            }
+            return 0
+        }
+        guard args.count == 1, let v=ControlVerb(rawValue:args[0]), [.status,.start,.stop,.restore].contains(v) else { print("Usage: pdctl gateway status | quotas | inspect | import [--port N] | start | stop | restore");return 2 }
         let r=await GatewayClientConnection.perform(.init(v))
         if let error=r.error {print(error);return 1}
         if let s=r.snapshot {print("Local API: \(s.state)");if let port=s.runningPort{print("Listening on http://127.0.0.1:\(port)")}}
