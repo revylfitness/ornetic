@@ -48,7 +48,7 @@ import GatewayCore
                             .padding(.vertical, 12)
 
                             if state.configured {
-                                Divider().padding(.horizontal, 12)
+                                Divider().opacity(0.45).padding(.horizontal, 12)
                                 HStack {
                                     Text("Address")
                                     Spacer()
@@ -58,7 +58,7 @@ import GatewayCore
                                 .padding(.vertical, 10)
                             }
                             if hasEasy && state.configured {
-                                Divider().padding(.horizontal, 12)
+                                Divider().opacity(0.45).padding(.horizontal, 12)
                                 HStack {
                                     Button("Review EasyCLIProxyAPI Import…") { sheet = .migration }
                                     Spacer()
@@ -67,7 +67,7 @@ import GatewayCore
                                 .padding(.vertical, 10)
                             }
                             if hasEasy && !state.configured && installed {
-                                Divider().padding(.horizontal, 12)
+                                Divider().opacity(0.45).padding(.horizontal, 12)
                                 HStack {
                                     Button("Set Up on a Separate Port…") { Task { await setup() } }.disabled(working)
                                     Spacer()
@@ -150,11 +150,11 @@ import GatewayCore
                     groupedBox {
                         VStack(spacing: 0) {
                             listLink("T3 Code Hub", "chart.bar.xaxis", .hub)
-                            Divider().padding(.horizontal, 12)
+                            Divider().opacity(0.45).padding(.horizontal, 12)
                             listLink("Connect an App…", "plus.app", .connect)
-                            Divider().padding(.horizontal, 12)
+                            Divider().opacity(0.45).padding(.horizontal, 12)
                             listLink("Connected Apps", "app.connected.to.app.below.fill", .clients, count: state.clients.filter(\.enabled).count)
-                            Divider().padding(.horizontal, 12)
+                            Divider().opacity(0.45).padding(.horizontal, 12)
                             listLink("Providers & Accounts", "person.2", .accounts, count: state.accounts.count)
                         }
                     }
@@ -163,7 +163,7 @@ import GatewayCore
                 groupedBox {
                     VStack(spacing: 0) {
                         listLink("Request Activity", "clock", .activity)
-                        Divider().padding(.horizontal, 12)
+                        Divider().opacity(0.45).padding(.horizontal, 12)
                         listLink("Service Settings", "gearshape", .settings)
                     }
                 }
@@ -201,10 +201,13 @@ import GatewayCore
                     if let s = reply.snapshot {
                         state = s
                         attemptedReload = false
+                        let newestCached = s.quotas.map(\.fetchedAt).max()
+                        let cacheFresh = newestCached.map { Date().timeIntervalSince($0) < 600 } ?? false
                         let shouldAutoFetch = s.configured
                             && s.accounts.contains { $0.enabled && [.claude, .codex].contains($0.provider) }
                             && !refreshingQuotas
-                            && (lastQuotaFetch == nil || Date().timeIntervalSince(lastQuotaFetch!) > 120)
+                            && !cacheFresh
+                            && (lastQuotaFetch == nil || Date().timeIntervalSince(lastQuotaFetch!) > 600)
                         if shouldAutoFetch {
                             Task { await refreshQuotas() }
                         }
@@ -219,11 +222,7 @@ import GatewayCore
     private func groupedBox<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         content()
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-            )
+            .background(Color.primary.opacity(0.038), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
     private func listLink(_ title: String, _ icon: String, _ target: GatewaySheet, count: Int? = nil) -> some View {
         Button { sheet = target } label: {

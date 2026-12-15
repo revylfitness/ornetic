@@ -109,7 +109,14 @@ public actor GatewaySupervisor {
             return out
         }
         for item in results {
-            cachedQuotas[item.id] = item
+            if item.windows.isEmpty, let existing = cachedQuotas[item.id], !existing.windows.isEmpty {
+                // Keep last known quota windows when a refresh hits a transient error (e.g. HTTP 429).
+                var preserved = existing
+                preserved.error = item.error
+                cachedQuotas[item.id] = preserved
+            } else {
+                cachedQuotas[item.id] = item
+            }
         }
     }
     private var bootstrapped = false

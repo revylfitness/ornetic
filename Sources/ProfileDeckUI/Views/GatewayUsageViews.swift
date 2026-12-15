@@ -9,11 +9,7 @@ struct QuotaAccountCard<Content: View>: View {
         content()
             .padding(12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-            )
+            .background(Color.primary.opacity(0.038), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
