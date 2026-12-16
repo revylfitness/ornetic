@@ -207,21 +207,32 @@ import GatewayCore
         .sheet(item:$sheet){ which in
             GatewayPanel(which:which,state:state,base:state.configured ? address:(easyPort.map{"http://127.0.0.1:"+String($0)} ?? ""),demo:isDemo,profiles:app.accounts.compactMap { a in app.identity(a.id).flatMap { ($0.isClaude || $0.isCodex) ? (a.name,$0.dir.path,$0.isCodex) : nil } },send:{r in await run(r)},close:{sheet=nil})
         }
+        .onChange(of: sheet) { _, next in
+            guard next == .activity, !isDemo, GatewayRegistration.enabled else { return }
+            Task {
+                let reply = await GatewayClientConnection.perform(.init(.status))
+                if let s = reply.snapshot { state = s }
+            }
+        }
         .task {
             guard !isDemo else{return}
             installed=GatewayRegistration.installed; hasEasy=FileManager.default.fileExists(atPath:EasySource.installedRoot.appendingPathComponent("cpa-core/config.yaml").path)
             if hasEasy { easyPort = await Task.detached { try? EasySource(EasySource.installedRoot).listenerPort(loopbackOnly:true) }.value }
             while !Task.isCancelled {
                 if GatewayRegistration.enabled, !working {
-                    var reply = await GatewayClientConnection.perform(.init(.status))
+                    let pollFields = sheet == .activity ? [:] : ["includeActivity": "false"]
+                    var reply = await GatewayClientConnection.perform(.init(.status, fields: pollFields))
                     if reply.snapshot == nil, !attemptedReload {
                         attemptedReload = true
                         if (try? GatewayRegistration.reload()) != nil {
                             try? await Task.sleep(for: .milliseconds(500))
-                            reply = await GatewayClientConnection.perform(.init(.status))
+                            reply = await GatewayClientConnection.perform(.init(.status, fields: pollFields))
                         }
                     }
-                    if let s = reply.snapshot {
+                    if var s = reply.snapshot {
+                        if pollFields["includeActivity"] == "false" && sheet == .activity {
+                            s.activity = state.activity
+                        }
                         state = s
                         attemptedReload = false
                         let newestCached = s.quotas.map(\.fetchedAt).max()

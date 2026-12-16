@@ -115,7 +115,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private func refreshGateway(fetchQuotasIfStale: Bool) {
         guard !model.deps.isDemo, GatewayRegistration.enabled else { return }
         Task { @MainActor [weak self] in
-            let reply = await GatewayClientConnection.perform(.init(.status))
+            let reply = await GatewayClientConnection.perform(.init(.status, fields: ["includeActivity": "false"]))
             guard let self, let snap = reply.snapshot else { return }
             self.gatewayState = snap
             if self.isOpen { self.rebuild(self.model.menuBar) }

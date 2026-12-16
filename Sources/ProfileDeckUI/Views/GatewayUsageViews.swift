@@ -18,10 +18,10 @@ struct QuotaBarsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let error = quota.error, quota.windows.isEmpty {
+            if let error = quota.error, quota.isAuthError || quota.windows.isEmpty {
                 Text(error)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(quota.isAuthError ? .orange : .secondary)
             } else {
                 ForEach(quota.windows) { window in
                     QuotaWindowRow(window: window)

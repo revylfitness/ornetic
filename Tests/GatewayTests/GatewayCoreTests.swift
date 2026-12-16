@@ -501,6 +501,70 @@ extension GatewayCoreTests {
         _ = try GatewayEditor.edit(.init(.updateClient, revision: s.revision, fields: ["id": keyID, "pin": ""]), vault: vault)
         XCTAssertNil(try vault.read().clients.first?.pinnedAccount)
     }
+
+    func testAuthRefusalCodesJWTExpiryAndQuotaAuthErrors() async throws {
+        func makeResponse(status: HTTPResponseStatus, body: String) -> HTTPClientResponse {
+            HTTPClientResponse(status: status, headers: [:], body: .bytes(ByteBuffer(string: body)))
+        }
+        // Standard error.code + refreshable
+        let expired = await ModelRefusal(
+            response: makeResponse(status: .unauthorized, body: #"{"error":{"type":"invalid_request_error","code":"token_expired","message":"raw secret prose"}}"#),
+            provider: .codex
+        )
+        XCTAssertTrue(expired.retryable)
+        XCTAssertTrue(expired.shouldAttemptRefresh)
+        XCTAssertFalse(expired.isPermanentAuthFailure)
+        XCTAssertEqual(expired.errorCode, "token_expired")
+        let expiredText = String(decoding: expired.reply.body, as: UTF8.self)
+        XCTAssertTrue(expiredText.contains("token_expired"))
+        XCTAssertFalse(expiredText.contains("raw secret prose"))
+
+        // ChatGPT detail.code schema + permanent auth code (no refresh attempt)
+        let deactivated = await ModelRefusal(
+            response: makeResponse(status: .unauthorized, body: #"{"detail":{"code":"deactivated_workspace","message":"workspace gone"}}"#),
+            provider: .codex
+        )
+        XCTAssertFalse(deactivated.shouldAttemptRefresh)
+        XCTAssertTrue(deactivated.isPermanentAuthFailure)
+        XCTAssertEqual(deactivated.errorCode, "deactivated_workspace")
+
+        // Unknown short snake_case code is surfaced; unsafe secret-like code is dropped
+        let custom = await ModelRefusal(
+            response: makeResponse(status: .unauthorized, body: #"{"error":{"code":"codex_reauth_required"}}"#),
+            provider: .codex
+        )
+        XCTAssertEqual(custom.errorCode, "codex_reauth_required")
+        XCTAssertTrue(custom.shouldAttemptRefresh)
+
+        let unsafe = await ModelRefusal(
+            response: makeResponse(status: .unauthorized, body: #"{"error":{"code":"sk-live-NOT_SAFE_123"}}"#),
+            provider: .codex
+        )
+        XCTAssertNil(unsafe.errorCode)
+
+        // JWT exp decoding fallback
+        let payload = Data(#"{"exp":1800001234}"#.utf8)
+            .base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        XCTAssertEqual(ProviderOAuth.decodeTokenExpiry("hdr.\(payload).sig"), Date(timeIntervalSince1970: 1_800_001_234))
+        XCTAssertNil(ProviderOAuth.decodeTokenExpiry("not-a-jwt"))
+
+        // AccountQuota.isAuthError
+        XCTAssertTrue(AccountQuota(id: "a", provider: .codex, error: "Sign-in expired (HTTP 401)", statusCode: 401).isAuthError)
+        XCTAssertTrue(AccountQuota(id: "a", provider: .codex, error: "Sign-in expired (HTTP 403)").isAuthError)
+        XCTAssertFalse(AccountQuota(id: "a", provider: .claude, error: "Rate limited (HTTP 429)", statusCode: 429).isAuthError)
+
+        // Supervisor includeActivity=false omits activity rows
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ornetic-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vault = try GatewayVault.rehearsal(root)
+        _ = try vault.bootstrap(port: 0)
+        try GatewayRecords(vault).append(GatewayReceipt(operation: "/v1/responses", account: "a", model: "m", status: 200, outcome: "completed", generation: "g"))
+        let sup = GatewaySupervisor(vault: vault, binary: URL(fileURLWithPath: "/usr/bin/true"), session: "test")
+        let full = await sup.perform(.init(.status))
+        XCTAssertEqual(full.snapshot?.activity.count, 1)
+        let slim = await sup.perform(.init(.status, fields: ["includeActivity": "false"]))
+        XCTAssertEqual(slim.snapshot?.activity.count, 0)
+    }
 }
 
 private final class LockedBox: @unchecked Sendable {

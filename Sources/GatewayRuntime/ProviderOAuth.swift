@@ -101,6 +101,22 @@ public struct ProviderOAuth: Sendable {
         }
     }
 
+    public static func decodeTokenExpiry(_ token: String?) -> Date? {
+        guard let token else { return nil }
+        let parts = token.split(separator: ".")
+        guard parts.count == 3 else { return nil }
+        var b64 = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        let rem = b64.count % 4
+        if rem != 0 { b64 += String(repeating: "=", count: 4 - rem) }
+        guard let data = Data(base64Encoded: b64),
+              let json = try? JSONValue.parse(data).objectValue else { return nil }
+        switch json["exp"] {
+        case .int(let epoch) where epoch > 0: return Date(timeIntervalSince1970: TimeInterval(epoch))
+        case .double(let epoch) where epoch.isFinite && epoch > 0: return Date(timeIntervalSince1970: epoch)
+        default: return nil
+        }
+    }
+
     public static func decodeIDToken(_ idToken: String?) -> IDTokenProfile {
         guard let idToken else { return IDTokenProfile() }
         let parts = idToken.split(separator: ".")

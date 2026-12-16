@@ -140,7 +140,7 @@ enum MenuBuilder {
     }
 
     private static func compactQuotaLine(_ quota: AccountQuota) -> String? {
-        if quota.windows.isEmpty { return quota.error }
+        if quota.isAuthError || quota.windows.isEmpty { return quota.error }
         let parts = quota.windows.prefix(3).map { w -> String in
             let pct = Int(w.usedPercent.rounded())
             let short = w.label

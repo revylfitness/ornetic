@@ -49,7 +49,7 @@ public enum QuotaFetcher {
                 case 429: message = "Rate limited (HTTP 429)"
                 default: message = "Unavailable (HTTP \(code))"
                 }
-                return AccountQuota(id: account.id, provider: account.provider, plan: account.plan, fetchedAt: now, error: message)
+                return AccountQuota(id: account.id, provider: account.provider, plan: account.plan, fetchedAt: now, error: message, statusCode: Int(code))
             }
             let buf = try await response.body.collect(upTo: 512 << 10)
             var parsed = AccountQuota.parse(

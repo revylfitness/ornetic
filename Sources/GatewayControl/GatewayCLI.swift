@@ -61,7 +61,7 @@ public enum GatewayCLI {
                     }
                 }
                 if let q = byID[a.id] {
-                    if let err = q.error, q.windows.isEmpty {
+                    if let err = q.error, q.isAuthError || q.windows.isEmpty {
                         print("  error: \(err)")
                     } else {
                         for w in q.windows {

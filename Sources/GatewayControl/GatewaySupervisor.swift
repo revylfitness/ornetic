@@ -64,6 +64,10 @@ public actor GatewaySupervisor {
                 img.grants[account.id] = grant
             }
         }
+        if let replaceID = pending.replaceID, cachedQuotas[replaceID]?.isAuthError == true {
+            cachedQuotas[replaceID] = nil
+            vault.saveQuotas(Array(cachedQuotas.values))
+        }
         signInStatus = pending.replaceID != nil ? "Account re-authenticated." : "Account connected."
         return signInStatus!
     }
@@ -83,18 +87,20 @@ public actor GatewaySupervisor {
         cachedQuotas = cachedQuotas.filter { activeIDs.contains($0.key) }
 
         var resolved: [(GatewayAccount, GatewayGrant)] = []
+        var renewedInPass = Set<String>()
         let hasVaultAntigravity = img.accounts.contains { $0.enabled && $0.provider == .antigravity }
         for account in img.accounts where account.enabled && [.claude, .codex, .antigravity].contains(account.provider) {
             guard var grant = img.grants[account.id] else { continue }
             if grant.kind == .oauth,
                !grant.pending,
                [.claude, .codex].contains(account.provider),
-               let expiry = grant.expires,
+               let expiry = grant.expires ?? ProviderOAuth.decodeTokenExpiry(grant.token),
                expiry < Date().addingTimeInterval(45),
                grant.refreshToken != nil,
                grant.oauthClientID != nil {
                 if let renewed = try? await oauthHelper.renew(account.id) {
                     grant = renewed
+                    renewedInPass.insert(account.id)
                 }
             }
             resolved.append((account, grant))
@@ -121,11 +127,26 @@ public actor GatewaySupervisor {
         if checkLocalAntigravity && !results.contains(where: { $0.id == AccountQuota.localAntigravityID }) {
             cachedQuotas[AccountQuota.localAntigravityID] = nil
         }
-        for item in results {
-            if item.windows.isEmpty, let existing = cachedQuotas[item.id], !existing.windows.isEmpty {
+        let resolvedByID = Dictionary(uniqueKeysWithValues: resolved.map { ($0.0.id, $0) })
+        for var item in results {
+            if item.statusCode == 401,
+               !renewedInPass.contains(item.id),
+               let (account, grant) = resolvedByID[item.id],
+               grant.kind == .oauth, !grant.pending,
+               [.claude, .codex].contains(account.provider),
+               grant.refreshToken != nil, grant.oauthClientID != nil,
+               let renewed = try? await oauthHelper.renew(account.id),
+               renewed.generation != grant.generation || renewed.token != grant.token {
+                item = await QuotaFetcher.fetch(account: account, grant: renewed, transport: client)
+            }
+            if item.isAuthError {
+                // Never mask expired/revoked credentials behind stale quota bars.
+                cachedQuotas[item.id] = item
+            } else if item.windows.isEmpty, let existing = cachedQuotas[item.id], !existing.windows.isEmpty {
                 // Keep last known quota windows when a refresh hits a transient error (e.g. HTTP 429).
                 var preserved = existing
                 preserved.error = item.error
+                preserved.statusCode = item.statusCode
                 cachedQuotas[item.id] = preserved
             } else {
                 cachedQuotas[item.id] = item
@@ -141,7 +162,7 @@ public actor GatewaySupervisor {
         for account in img.accounts where account.enabled && [.claude, .codex].contains(account.provider) {
             guard let grant = grants[account.id],
                   grant.kind == .oauth, !grant.pending,
-                  let expiry = grant.expires, expiry < Date().addingTimeInterval(45),
+                  let expiry = grant.expires ?? ProviderOAuth.decodeTokenExpiry(grant.token), expiry < Date().addingTimeInterval(45),
                   grant.refreshToken != nil, grant.oauthClientID != nil else { continue }
             if let renewed = try? await oauthHelper.renew(account.id) {
                 grants[account.id] = renewed
@@ -239,7 +260,7 @@ public actor GatewaySupervisor {
             do { try spawn() } catch { explanation=(error as? GatewayError)?.rawValue ?? "Could not restart." }
         }
     }
-    private func snapshot() throws -> ControlSnapshot {
+    private func snapshot(includeActivity: Bool = true) throws -> ControlSnapshot {
         guard vault.exists else { return .init() }
         let s=try vault.read(); var view=ControlSnapshot(image:s)
         if let p=process,p.isRunning {
@@ -248,7 +269,9 @@ public actor GatewaySupervisor {
                ready.pid==p.processIdentifier,ready.instance==s.instance,ListenerInspection.inspect(port:ready.port,worker:p.processIdentifier).owner == .ornetic { view.state="Running";view.generation=ready.generation;view.runningPort=ready.port }
             else {view.state="Starting"}
         } else if let explanation { view.state=explanation }
-        view.activity = Array((try GatewayRecords(vault).list(limit: 2000)).reversed())
+        if includeActivity {
+            view.activity = Array((try GatewayRecords(vault).list(limit: 2000)).reversed())
+        }
         var quotas = s.accounts.compactMap { cachedQuotas[$0.id] }
         if !s.accounts.contains(where: { $0.enabled && $0.provider == .antigravity }),
            let localAgy = cachedQuotas[AccountQuota.localAntigravityID] {
@@ -341,7 +364,12 @@ public actor GatewaySupervisor {
                 message = try await refreshModelCatalog(syncCodex: syncCodex)
             case .renewAccount:
                 guard let id=r.fields["id"],try vault.read().revision==r.revision else {throw GatewayError.conflict}
-                _=try await oauth().renew(id);message="Account renewed."
+                _=try await oauth().renew(id)
+                if cachedQuotas[id]?.isAuthError == true {
+                    cachedQuotas[id] = nil
+                    vault.saveQuotas(Array(cachedQuotas.values))
+                }
+                message="Account renewed."
             case .setup:
                 // A new setup beside an installed incumbent defaults to a different address.
                 let port:Int
@@ -388,7 +416,8 @@ public actor GatewaySupervisor {
                 } else {guard j.phase == .restored else {throw GatewayError.blocked};message="The previous owner is restored."}
             default: value=try GatewayEditor.edit(r,vault:vault)
             }
-            return ControlReply(try snapshot(),value:value,message:message)
+            let includeActivity = r.fields["includeActivity"] != "false"
+            return ControlReply(try snapshot(includeActivity: includeActivity),value:value,message:message)
         } catch { return .init(error:(error as? GatewayError)?.rawValue ?? "The gateway operation could not be completed.") }
     }
 }

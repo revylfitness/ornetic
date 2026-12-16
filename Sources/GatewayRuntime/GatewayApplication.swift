@@ -40,6 +40,7 @@ struct GatewayApplication: Sendable {
     let generation: String
     let counters = RuntimeCounters()
     let quotaScores = QuotaScoreCache()
+    let authRefresher = AuthRefreshGate()
     init(vault: GatewayVault, transport: ProviderTransport, generation: String) {
         self.vault = vault; self.transport = transport; self.generation = generation
     }
@@ -199,7 +200,7 @@ struct GatewayApplication: Sendable {
             return g
         }
         if g.pending {return try GatewayRotation(vault).recover(id)}
-        if g.kind == .oauth,let expiry=g.expires,expiry < Date().addingTimeInterval(45) {
+        if g.kind == .oauth, let expiry = g.expires ?? ProviderOAuth.decodeTokenExpiry(g.token), expiry < Date().addingTimeInterval(45) {
             return try await ProviderOAuth(vault:vault,transport:transport).renew(id)
         };return g
     }
@@ -233,6 +234,7 @@ struct GatewayApplication: Sendable {
         let rawHeaders = Dictionary(ex.head.headers.map { ($0.name, $0.value) }, uniquingKeysWith: { first, _ in first })
         let sessionKey = trial == nil ? GatewayOperation.sessionKey(headers: rawHeaders, body: object, clientID: client.id, operation: op) : nil
         let utilization = (trial == nil && img.policy == .leastUsed) ? await quotaScores.current(vault: vault) : [:]
+        var authFailed = Set<String>()
         rounds: for _ in 0...(trial == nil ? img.retryRounds ?? 0 : 0) {
             var tried = Set<String>()
             while true {
@@ -246,7 +248,7 @@ struct GatewayApplication: Sendable {
                           routing.disableCooling == img.disableCooling, routing.accounts == img.accounts,
                           routing.aliases == img.aliases else { break rounds }
                 }
-                guard let account = await pool.next(routing,operation:op,model:model,client:client,excluding:tried,
+                guard let account = await pool.next(routing,operation:op,model:model,client:client,excluding:tried.union(authFailed),
                                                     sessionKey:sessionKey,utilization:utilization) else { break }
                 tried.insert(account.id)
                 do {
@@ -256,6 +258,7 @@ struct GatewayApplication: Sendable {
                 } catch let refusal as ModelRefusal {
                     if trial != nil { throw GatewayError.unavailable }
                     last = (refusal,account)
+                    if refusal.statusCode == 401 { authFailed.insert(account.id) }
                     if !refusal.retryable { break rounds }
                 }
             }
@@ -266,7 +269,7 @@ struct GatewayApplication: Sendable {
         try await write(last.refusal.reply,to:writer)
         return nil
     }
-    private func attempt(_ ex: Exchange,img: GatewayImage,object: [String:JSONValue],model: String,op: GatewayOperation,account a: GatewayAccount,usageAlias: String,writer: Writer,trial:TrialAdmission?,clientID:String) async throws {
+    private func attempt(_ ex: Exchange,img: GatewayImage,object: [String:JSONValue],model: String,op: GatewayOperation,account a: GatewayAccount,usageAlias: String,writer: Writer,trial:TrialAdmission?,clientID:String,allowAuthRefresh:Bool=true) async throws {
         try Task.checkCancellation()
         let g=try await currentGrant(a.id,trial:trial)
         if let trial,trial.journal.trial.accounts[a.index] != a.provider {throw GatewayError.blocked}
@@ -322,11 +325,23 @@ struct GatewayApplication: Sendable {
             let refusal = await ModelRefusal(response:r, provider:a.provider,
                                              immediateFailover:a.disableCooling ?? img.disableCooling ?? false)
             let code = refusal.statusCode
-            let shouldCool = refusal.retryable && (code == 429 || code == 503 || code == 529)
+            if allowAuthRefresh, trial == nil, refusal.shouldAttemptRefresh,
+               g.kind == .oauth, [.claude, .codex].contains(a.provider), !g.pending,
+               g.refreshToken != nil, g.oauthClientID != nil {
+                if let renewed = await authRefresher.renew(accountID: a.id, failedGeneration: g.generation, vault: vault, transport: transport),
+                   renewed.generation != g.generation || renewed.token != g.token {
+                    try await attempt(ex, img: img, object: object, model: model, op: op, account: a, usageAlias: usageAlias,
+                                      writer: writer, trial: trial, clientID: clientID, allowAuthRefresh: false)
+                    return
+                }
+            }
+            let shouldCool = refusal.retryable && (code == 429 || code == 503 || code == 529 || code == 401)
             if shouldCool, !(a.disableCooling ?? img.disableCooling ?? false) {
                 let seconds: Int
                 if code == 429 {
                     seconds = min(3600, max(1, Int(refusal.retryAfterSeconds ?? 30)))
+                } else if code == 401 {
+                    seconds = refusal.isPermanentAuthFailure ? 300 : 60
                 } else {
                     seconds = min(60, max(5, Int(refusal.retryAfterSeconds ?? 15)))
                 }
@@ -334,7 +349,7 @@ struct GatewayApplication: Sendable {
                 _ = try? vault.change { s in
                     guard let account = s.accounts.first(where: { $0.id == a.id }),
                           !(account.disableCooling ?? s.disableCooling ?? false) else { return }
-                    if s.isModelLevelCoolingEnabled {
+                    if code != 401 && s.isModelLevelCoolingEnabled {
                         var map = s.modelCooldowns ?? [:]
                         var perAccount = map[a.id] ?? [:]
                         perAccount[model] = until
@@ -419,5 +434,29 @@ actor QuotaScoreCache {
         loadedAt = now
         scores = AccountQuota.utilizationMap(from: vault.loadQuotas(), now: now)
         return scores
+    }
+}
+actor AuthRefreshGate {
+    private var inFlight: [String: Task<GatewayGrant?, Never>] = [:]
+    private var lastAttempt: [String: (generation: Int, at: Date)] = [:]
+    func renew(accountID: String, failedGeneration: Int, vault: GatewayVault, transport: ProviderTransport, now: Date = Date()) async -> GatewayGrant? {
+        if let current = try? vault.read().grants[accountID], !current.pending, current.generation != failedGeneration {
+            return current
+        }
+        if let task = inFlight[accountID] {
+            return await task.value
+        }
+        if let prev = lastAttempt[accountID], prev.generation == failedGeneration, now.timeIntervalSince(prev.at) < 60 {
+            return nil
+        }
+        lastAttempt[accountID] = (failedGeneration, now)
+        let task = Task<GatewayGrant?, Never> {
+            guard let oauth = try? ProviderOAuth(vault: vault, transport: transport) else { return nil }
+            return try? await oauth.renew(accountID)
+        }
+        inFlight[accountID] = task
+        let result = await task.value
+        inFlight[accountID] = nil
+        return result
     }
 }

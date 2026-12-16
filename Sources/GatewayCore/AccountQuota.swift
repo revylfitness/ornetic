@@ -25,6 +25,14 @@ public struct AccountQuota: Codable, Equatable, Sendable, Identifiable {
     public var windows: [QuotaWindow]
     public var fetchedAt: Date
     public var error: String?
+    public var statusCode: Int?
+
+    public var isAuthError: Bool {
+        if statusCode == 401 || statusCode == 403 { return true }
+        guard let error else { return false }
+        let low = error.lowercased()
+        return low.contains("sign-in expired") || low.contains("http 401") || low.contains("http 403")
+    }
 
     public init(
         id: String,
@@ -33,7 +41,8 @@ public struct AccountQuota: Codable, Equatable, Sendable, Identifiable {
         plan: String? = nil,
         windows: [QuotaWindow] = [],
         fetchedAt: Date = Date(),
-        error: String? = nil
+        error: String? = nil,
+        statusCode: Int? = nil
     ) {
         self.id = id
         self.provider = provider
@@ -42,6 +51,7 @@ public struct AccountQuota: Codable, Equatable, Sendable, Identifiable {
         self.windows = windows
         self.fetchedAt = fetchedAt
         self.error = error
+        self.statusCode = statusCode
     }
 
     public static func parseAntigravityLoginEmail(from output: String) -> String? {
