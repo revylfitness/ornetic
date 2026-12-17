@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Everything that must pass before a commit. Exits non-zero if any check fails.
-#   scripts/test.sh                 unit tests, build stamp, off-screen UI test, pdctl smoke tests, old-code, leftover and Codex safety checks
+#   scripts/test.sh                 unit tests, build stamp, off-screen UI test, pdctl smoke tests, old-code, leftover and Codex safety checks,
+#                                   and the source guards with their seeded tests
 #   scripts/test.sh --integration   also runs the real claude CLI against throwaway folders
 #   scripts/test.sh --plugin-integration
 #                                   also runs plugin sync against the real claude, with HOME, every account folder,
@@ -23,6 +24,7 @@ failed=()
 step() { print -P "%B== $1%b" }
 strip() { sed 's/\x1b\[[0-9;]*m//g' }
 source scripts/sdk-check.zsh
+source scripts/guards.zsh
 
 swift_checks() {
   local label=$1 logfile=$2
@@ -91,14 +93,19 @@ hit=$(grep -rniE 'logout|log ?out\b' Sources)
 [[ -n "$hit" ]] && codex_bad+=("log out: $hit")
 hit=$(grep -rnE '"mcp",[[:space:]]*"list"' Sources)
 [[ -n "$hit" ]] && codex_bad+=("mcp list: $hit")
-hit=$(grep -rnE '"login"([^:]|$)' Sources | grep -v '^Sources/ProfileDeckUI/Model/SystemActions.swift:')
-# One counted exception: the Local API's quota reader may hold exactly one such line. A second one there fails.
-quota_file='^Sources/GatewayRuntime/QuotaFetcher.swift:'
-if (( $(print -r -- "$hit" | grep -c "$quota_file") <= 1 )); then hit=$(print -r -- "$hit" | grep -v "$quota_file"); fi
-[[ -n "$hit" ]] && codex_bad+=("login argument outside SystemActions.swift: $hit")
+# The "login" argument check, with its one counted exception, is guard_login_argument in scripts/guards.zsh.
+hit=$(guard_login_argument) || codex_bad+=("login argument outside SystemActions.swift: $hit")
 hit=$(grep -rnE 'Subprocess\.run\(|\.stdout|\.stderr|Process\(\)' Sources/ProfileKit/Codex)
 [[ -n "$hit" ]] && codex_bad+=("output read in Codex code: $hit")
 if (( ${#codex_bad} )); then print -rl -- "${codex_bad[@]}"; failed+=("Codex safety"); fi
+
+step "launch scripts hold only quoted values"
+# Scripts for Terminal and the commands in ~/.local/bin take nothing but fixed text and quoted values.
+out=$(guard_launcher_quoting) || { print -r -- "$out"; failed+=("launch script quoting"); }
+
+step "guards catch a seeded line"
+# Each guard in scripts/guards.zsh must fail on a throwaway copy of Sources with one forbidden line added.
+zsh scripts/guard-tests.zsh || failed+=("guard tests")
 
 step "menu bar in one place"
 # The status item is made in one file, which the app delegate reaches only when MenuBarGate allows it.

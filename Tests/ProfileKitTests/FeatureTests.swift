@@ -167,31 +167,40 @@ import Testing
         #expect(FileOps.exists(foreign))
     }
 
+    /// A command written by an earlier version is still Ornetic's: it reads as outdated, never as someone else's
+    /// file, and installing commands rewrites it in today's form, which holds no account name.
     @Test(arguments: Identity.Tool.allCases)
-    func commandsFromBeforeTheRenameStayInstalled(_ tool: Identity.Tool) throws {
+    func commandsFromEarlierVersionsAreRewritten(_ tool: Identity.Tool) throws {
         let h = try TestHome()
         let account = Identity(slug: "work", dir: h.root.appendingPathComponent("work"),
-                               isDefault: false, displayName: "work", tool: tool)
+                               isDefault: false, displayName: "Work\ntouch /tmp/x", tool: tool)
         try FileOps.ensureDirectory(h.env.localBin)
         let path = h.env.localBin.appendingPathComponent(Launcher.shimName(account))
-        let legacy = """
-        #!/bin/zsh
-        # profile-deck shim for work. Remove from Profile Deck > Settings.
-        eval "$(\(Launcher.pdctlPath(h.env).shellQuoted) env 'work')" || exit 1
-        exec \(Launcher.command(for: account, env: h.env).shellQuoted) "$@"
-
-        """
-        try Data(legacy.utf8).write(to: path)
-        #expect(Launcher.shimState(account, env: h.env) == .installed)
-        _ = try Launcher.installShims([account], env: h.env, tool: tool)
-        #expect(try String(contentsOf: path, encoding: .utf8) == legacy, "a rename doesn't rewrite working commands")
-
-        // Only the old branding is ignored; a different command still needs updating.
-        try Data(legacy.replacingOccurrences(of: "exec '", with: "exec 'old-").utf8).write(to: path)
-        #expect(Launcher.shimState(account, env: h.env) == .outdated)
-        _ = try Launcher.installShims([account], env: h.env, tool: tool)
-        #expect(Launcher.shimState(account, env: h.env) == .installed)
-        #expect(try String(contentsOf: path, encoding: .utf8).contains("Remove from Ornetic > Settings."))
+        let pdctl = h.env.localBin.appendingPathComponent("pdctl").path
+        let earlier = [
+            "# profile-deck shim for work. Remove from Profile Deck > Settings.", // before the app was renamed
+            "# profile-deck shim for work. Remove from Ornetic > Settings.",
+            "# profile-deck shim for Work\ntouch /tmp/x. Remove from Ornetic > Settings.", // a name with a line break
+        ].map { marker in
+            "#!/bin/zsh\n" + marker + "\neval \"$(" + pdctl.shellQuoted + " env 'work')\" || exit 1\nexec "
+                + Launcher.command(for: account, env: h.env).shellQuoted + " \"$@\"\n"
+        }
+        for old in earlier {
+            try Data(old.utf8).write(to: path)
+            #expect(Launcher.shimState(account, env: h.env) == .outdated)
+            #expect(try Launcher.installShims([account], env: h.env, tool: tool) == [path.path])
+            let now = try String(contentsOf: path, encoding: .utf8)
+            #expect(now == Launcher.shimText(account, env: h.env))
+            #expect(now.contains("# profile-deck shim. Remove from Ornetic > Settings.\n"))
+            #expect(!now.contains("Work") && !now.contains("touch"))
+            #expect(Launcher.shimState(account, env: h.env) == .installed)
+        }
+        // Removing an account still takes a command in an earlier form with it.
+        try Data(earlier[0].utf8).write(to: path)
+        #expect(Launcher.removeShim(account, env: h.env))
+        #expect(!FileOps.entryExists(path))
+        try Data(earlier[2].utf8).write(to: path)
+        #expect(Launcher.removeShims(env: h.env, tool: tool).map { ($0 as NSString).lastPathComponent } == [path.lastPathComponent])
     }
 }
 
