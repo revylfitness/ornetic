@@ -181,6 +181,9 @@ public enum ProfileManager {
         /// The folder holds the account's login file (Codex or Claude Code), so it goes to the Trash with it.
         public var loginInFolder: Bool = false
         public var tool: Identity.Tool = .claude
+        /// The login file leaves with the folder: there is one, and the folder moves. The Remove sheet and the
+        /// notes after Remove both say so from this, and only from this.
+        public var loginGoesToTrash: Bool { loginInFolder && folder != nil }
     }
 
     public static func removalPlan(_ i: Identity, scan: MachineScan) -> RemovalPlan {
@@ -211,9 +214,10 @@ public enum ProfileManager {
     /// What Remove says when it can't tell whether the folder is safe to move.
     public static let cannotCheckFolder = "Ornetic couldn't check this folder, so nothing was moved."
 
-    /// Remove never moves Ornetic's own data. This refuses a folder that is the data folder, holds it, or is
+    /// Remove never moves Ornetic's data folder. This refuses a folder that is the data folder, holds it, or is
     /// either of those under another name: a link, another spelling, or a second route to the same folder.
     /// Both sides are compared by fully resolved path and by device and inode.
+    /// A folder inside the data folder is not covered here: moving it leaves the data folder where it is.
     static func refuseAppData(in folder: URL, env: PDEnvironment) throws {
         guard FileOps.entryExists(folder) else { return }  // Nothing to move; the Trash reports that itself.
         guard let real = try? FileOps.strictRealPath(folder),
@@ -236,17 +240,24 @@ public enum ProfileManager {
         }
     }
 
+    /// The one place a folder goes to the Trash.
+    public static func moveToTrash(_ folder: URL) throws {
+        var trashed: NSURL?
+        try FileManager.default.trashItem(at: folder, resultingItemURL: &trashed)
+    }
+
     /// Moves the folder to the Trash and (optionally) deletes the login item via `/usr/bin/security`,
     /// the same tool Claude Code uses, so macOS doesn't prompt (spike S5).
+    /// `trash` is the step that moves the folder. Tests pass a stand-in, so no test folder reaches the real Trash.
     public static func remove(_ i: Identity, plan: RemovalPlan, deleteLogin: Bool, env: PDEnvironment,
-                              registry: inout Registry, catalog: inout Catalog) throws -> [String] {
+                              registry: inout Registry, catalog: inout Catalog,
+                              trash: (URL) throws -> Void = ProfileManager.moveToTrash) throws -> [String] {
         guard !i.isDefault else { throw PDError.refused("The default profile can't be removed") }
         guard plan.runningSessions == 0 else { throw PDError.precondition(quitFirst(plan)) }
         var notes: [String] = []
         if let folder = plan.folder {
             try refuseAppData(in: folder, env: env)
-            var trashed: NSURL?
-            try FileManager.default.trashItem(at: folder, resultingItemURL: &trashed)
+            try trash(folder)
             notes.append("Moved \(folder.path) to the Trash")
         }
         if deleteLogin && plan.keychainItemExists {
@@ -257,7 +268,7 @@ public enum ProfileManager {
             if r.ok { notes.append("Deleted the saved login (\(plan.keychainService))") }
             else { notes.append("Couldn't delete the saved login: \(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines))") }
         }
-        if plan.loginInFolder && plan.folder != nil { notes.append(CodexLoginFile.goesToTrash.trimmingCharacters(in: CharacterSet(charactersIn: "."))) }
+        if plan.loginGoesToTrash { notes.append(CodexLoginFile.goesToTrash.trimmingCharacters(in: CharacterSet(charactersIn: "."))) }
         Launcher.removeShim(i, env: env)
         registry.entries.removeAll { $0.slug == i.slug }
         try registry.save(env)

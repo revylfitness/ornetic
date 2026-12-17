@@ -380,7 +380,7 @@ import Testing
         #expect(clash == "codex-default")
         #expect(Slug.unique(clash, taken: Slug.reserved) == "codex-default-2")
         #expect(Slug.reserved.isSuperset(of: ["default", "codex"]))
-        #expect(Launcher.shimText(codex, env: h.env).contains("exec 'codex'") || Launcher.shimText(codex, env: h.env).contains("exec codex"))
+        #expect(Launcher.shimText(codex, env: h.env).contains("exec 'codex'"))
         #expect(!Launcher.shimText(codex, env: h.env).contains("claude"))
     }
 

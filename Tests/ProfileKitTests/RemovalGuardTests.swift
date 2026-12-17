@@ -5,8 +5,8 @@ import Testing
 
 /// Two repairs to Remove. It never moves Ornetic's own data folder, a folder that holds it, or either of those
 /// reached under another name; and its sheet says when a Claude Code login file goes to the Trash with the folder.
-/// Everything runs in a made-up home. No test here lets a folder reach the Trash: Remove is only asked to move a
-/// folder that the check on its own has already refused.
+/// Everything runs in a made-up home. No test here lets a folder reach the Trash: Remove is always given a
+/// stand-in for the step that moves a folder, and that stand-in only writes down what it was handed.
 @Suite struct RemovalGuardTests {
     /// A made-up home whose data folder sits three folders down, like the real one.
     struct Rig {
@@ -45,7 +45,7 @@ import Testing
         }
 
         /// Asks Remove itself to move `folder` and returns what it refused with. The check alone must refuse
-        /// first, so a missing call in Remove fails here without a folder being moved a second time.
+        /// first, and Remove must stop before the step that moves a folder: a missing call in Remove fails here.
         func remove(_ folder: URL, registered: Bool = true) throws -> String? {
             try #require(check(folder) != nil, "the check lets \(folder.path) through, so Remove is not asked")
             let i = Identity(slug: "work", dir: folder, isDefault: false, displayName: "work")
@@ -59,8 +59,12 @@ import Testing
             let plan = ProfileManager.RemovalPlan(folder: folder, keychainService: i.keychainService, keychainItemExists: false,
                                                   runningSessions: 0, sharesFolderWith: [])
             var said: String?
-            do { _ = try ProfileManager.remove(i, plan: plan, deleteLogin: false, env: env, registry: &reg, catalog: &cat) }
-            catch let PDError.refused(why) { said = why }
+            var handed: [URL] = []
+            do {
+                _ = try ProfileManager.remove(i, plan: plan, deleteLogin: false, env: env, registry: &reg, catalog: &cat,
+                                              trash: { handed.append($0); throw PDError.refused("the step that moves a folder was reached") })
+            } catch let PDError.refused(why) { said = why }
+            #expect(handed.isEmpty, "Remove went on to move \(folder.path)")
             // A refusal changes nothing: the account is still listed, in memory and on disk.
             #expect(reg.entries.contains { $0.slug == "work" } == registered)
             #expect(cat.profiles["work"] != nil)
@@ -230,11 +234,13 @@ import Testing
         #expect(p.tool == .claude)
         #expect(p.folder == work.dir)
         #expect(!p.loginInFolder)
+        #expect(!p.loginGoesToTrash)
 
         try Data().write(to: ClaudeLoginFile.url(in: work.dir))
         p = try plan("work", h)
         #expect(p.folder == work.dir)
         #expect(p.loginInFolder)
+        #expect(p.loginGoesToTrash, "the sheet shows the note from this")
         #expect(CodexLoginFile.goesToTrash == "Its login is saved in this folder and goes to the Trash with it.")
         #expect(Copy.bannedWord(in: CodexLoginFile.goesToTrash) == nil)
 
@@ -249,8 +255,55 @@ import Testing
         let h = try TestHome()
         try h.makeProfile(nil)
         try Data().write(to: ClaudeLoginFile.url(in: h.env.defaultFolder))
-        // The default account's folder stays where it is, so the sheet has no folder and shows no note.
-        #expect(try plan("default", h).folder == nil)
+        // The default account's folder stays where it is. Its login file is seen, and the sheet shows no note.
+        let p = try plan("default", h)
+        #expect(p.loginInFolder)
+        #expect(p.folder == nil)
+        #expect(!p.loginGoesToTrash)
+
+        // The rule on its own: a login file and a folder that moves, both.
+        func made(folder: URL?, login: Bool) -> ProfileManager.RemovalPlan {
+            ProfileManager.RemovalPlan(folder: folder, keychainService: "", keychainItemExists: false, runningSessions: 0,
+                                       sharesFolderWith: [], loginInFolder: login)
+        }
+        let dir = h.root.appendingPathComponent("work")
+        #expect(made(folder: dir, login: true).loginGoesToTrash)
+        #expect(!made(folder: nil, login: true).loginGoesToTrash)
+        #expect(!made(folder: dir, login: false).loginGoesToTrash)
+        #expect(!made(folder: nil, login: false).loginGoesToTrash)
+    }
+
+    // MARK: A folder that does move
+
+    /// An ordinary account's folder passes the check and is handed to the step that moves it, once. The step here
+    /// is a stand-in, so the folder stays where it is. The notes say what moved, and name the login file if any.
+    @Test(arguments: [false, true])
+    func anOrdinaryFolderIsHandedToTheTrashOnce(_ holdsLogin: Bool) throws {
+        let h = try TestHome()
+        let work = try h.makeProfile("work")
+        if holdsLogin { try Data().write(to: ClaudeLoginFile.url(in: work.dir)) }
+        var reg = Registry.load(h.env)
+        let scan = MachineScan.run(h.env, registry: &reg, probes: Probes(keychainItemExists: { _, _ in false }, sessions: { [] }))
+        let i = try #require(scan.identities.first { $0.slug == "work" })
+        let p = ProfileManager.removalPlan(i, scan: scan)
+        let folder = try #require(p.folder)
+        #expect(p.loginGoesToTrash == holdsLogin)
+        reg.entries.append(Registry.Entry(path: folder.path, slug: "work", displayName: "work", manual: true))
+        try reg.save(h.env)
+        var cat = Catalog()
+        cat.profiles["work"] = cat.newProfileDefaults
+
+        var handed: [URL] = []
+        let notes = try ProfileManager.remove(i, plan: p, deleteLogin: false, env: h.env, registry: &reg, catalog: &cat,
+                                              trash: { handed.append($0) })
+        #expect(handed == [folder])
+        #expect(FileOps.isDirectory(work.dir), "the stand-in moves nothing")
+        let loginNote = "Its login is saved in this folder and goes to the Trash with it"
+        #expect(notes == ["Moved \(folder.path) to the Trash"] + (holdsLogin ? [loginNote] : []))
+        // The account is off the list, in memory and on disk.
+        #expect(!reg.entries.contains { $0.slug == "work" })
+        #expect(cat.profiles["work"] == nil)
+        #expect(!Registry.load(h.env).entries.contains { $0.slug == "work" })
     }
 
     @Test func aClaudeCodeLoginFileNameMeansNothingInACodexFolder() throws {

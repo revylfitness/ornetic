@@ -147,7 +147,7 @@ import Testing
         let h = try TestHome()
         let two = try h.makeProfile("two")
         let s = Launcher.script(for: two, cwd: URL(fileURLWithPath: "/tmp/my dir"), env: h.env)
-        #expect(s.contains("env 'two'") || s.contains("env two"))
+        #expect(s.contains("env 'two'"))
         #expect(s.contains("cd '/tmp/my dir'"))
         #expect(s.contains("exec "))
         #expect(!s.contains("TOKEN"))

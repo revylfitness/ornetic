@@ -41,8 +41,12 @@ import Testing
 
     /// A stand-in `pdctl` in ~/.local/bin (left out with `link: false`), a stand-in for the app's own program, and a
     /// stand-in CLI for the account's app that records its environment, working folder and arguments.
+    /// With `inside`, all three sit under a folder of that name, so that name is part of every path a script holds.
     func rig(for identity: Identity, home h: TestHome, extraExports: [(String, String)] = [],
-             lookup: Lookup = .answers, link: Bool = true) throws -> Rig {
+             lookup: Lookup = .answers, link: Bool = true, inside: String? = nil) throws -> Rig {
+        let base = inside.map { h.root.appendingPathComponent($0) } ?? h.root
+        var env = h.env
+        if inside != nil { env.home = base }
         let marker = h.root.appendingPathComponent("marker.txt")
         let pdctlArgs = h.root.appendingPathComponent("pdctl-args.txt")
         let appStarted = h.root.appendingPathComponent("app-started.txt")
@@ -60,14 +64,14 @@ import Testing
         case .answersNothing: answer = "exit 0\n"
         }
         if link {
-            try FileOps.ensureDirectory(h.env.localBin)
-            try executable("#!/bin/sh\n" + record + answer, at: h.env.localBin.appendingPathComponent("pdctl"))
+            try FileOps.ensureDirectory(env.localBin)
+            try executable("#!/bin/sh\n" + record + answer, at: env.localBin.appendingPathComponent("pdctl"))
         }
         // The path has a space in it, as the app's own path can.
-        let program = h.root.appendingPathComponent("Stand In.app/Contents/MacOS/ProfileDeck")
+        let program = base.appendingPathComponent("Stand In.app/Contents/MacOS/ProfileDeck")
         try FileOps.ensureDirectory(program.deletingLastPathComponent())
         try executable("#!/bin/sh\n" + record + "[ \"$1\" = pdctl ] || { : > \(appStarted.path.shellQuoted); exit 0; }\n" + answer, at: program)
-        let cli = h.root.appendingPathComponent("fake-claude")
+        let cli = base.appendingPathComponent("fake-claude")
         try executable("""
         #!/bin/sh
         pwd -P > \(rawFolder.path.shellQuoted)
@@ -75,7 +79,6 @@ import Testing
         { echo "dir=${CLAUDE_CONFIG_DIR-<unset>}"; echo "codex=${CODEX_HOME-<unset>}"; echo "pwd=$(pwd -P)"; echo "args=$*"; echo "x=${PD_X-}"; } > \(marker.path.shellQuoted)
 
         """, at: cli)
-        var env = h.env
         env.claudePath = cli
         env.codexCommand = cli
         env.antigravityCommand = cli
@@ -209,7 +212,45 @@ import Testing
         }
     }
 
+    /// The same refusal when there is no `pdctl` link and the lookup is the app's own program asked as `pdctl`.
+    @Test(arguments: Identity.Tool.allCases, LaunchTests.failures)
+    func aFailedLookupStartsNothingWithoutTheLink(_ tool: Identity.Tool, _ lookup: Lookup) throws {
+        let h = try TestHome()
+        let work = account(tool, in: h)
+        let r = try rig(for: work, home: h, lookup: lookup, link: false)
+        let forms = [("script", Launcher.script(for: work, cwd: nil, env: r.env, appProgram: r.program.path)),
+                     ("shim", Launcher.shimText(work, env: r.env, appProgram: r.program.path))]
+        for (name, text) in forms {
+            try? FileManager.default.removeItem(at: r.pdctlArgs)
+            let o = try outcome(file(text, name, in: h).path)
+            #expect(o.status == 1, "\(name)")
+            #expect(o.output.contains("Ornetic: could not prepare the environment"), "\(name): \(o.output)")
+            #expect((try? String(contentsOf: r.pdctlArgs, encoding: .utf8)) == "pdctl env work\n", "\(name): the lookup was asked")
+            #expect(!FileOps.entryExists(r.appStarted), "\(name): the program was called without pdctl first")
+            #expect(!FileOps.entryExists(r.marker), "\(name): the app's command must not start")
+        }
+    }
+
     // MARK: An empty answer
+
+    /// The empty-answer check, again without the `pdctl` link.
+    @Test(arguments: [Identity.Tool.claude, .codex])
+    func anEmptyAnswerStartsNothingWithoutTheLink(_ tool: Identity.Tool) throws {
+        let h = try TestHome()
+        let work = account(tool, in: h)
+        let r = try rig(for: work, home: h, lookup: .answersNothing, link: false)
+        let forms = [("script", Launcher.script(for: work, cwd: nil, env: r.env, appProgram: r.program.path)),
+                     ("shim", Launcher.shimText(work, env: r.env, appProgram: r.program.path))]
+        for (name, text) in forms {
+            try? FileManager.default.removeItem(at: r.pdctlArgs)
+            let o = try outcome(file(text, name, in: h).path)
+            #expect(o.status == 1, "\(name)")
+            #expect(o.output.contains("Ornetic: could not prepare the environment"), "\(name): \(o.output)")
+            #expect((try? String(contentsOf: r.pdctlArgs, encoding: .utf8)) == "pdctl env work\n", "\(name): the lookup was asked")
+            #expect(!FileOps.entryExists(r.appStarted), "\(name): the program was called without pdctl first")
+            #expect(!FileOps.entryExists(r.marker), "\(name): the app's command must not start")
+        }
+    }
 
     /// A working lookup for Claude Code or Codex always sets or unsets the app's folder variable, so an empty
     /// answer there means the lookup did not work. Antigravity has no such variable.
@@ -308,6 +349,65 @@ import Testing
         #expect(!FileOps.entryExists(r.canary), "something in the shim ran as a command")
         #expect(try String(contentsOf: r.rawArgs, encoding: .utf8) == "-p\0" + hostile.text + "\0")
         #expect(try String(contentsOf: r.pdctlArgs, encoding: .utf8) == "env " + hostile.text + "\n")
+    }
+
+    // MARK: A path to a program that tries to add shell lines
+
+    /// The paths a script holds are values too: the `pdctl` link or the app's own program, and the account's app.
+    /// Here each of them runs through a folder with a hostile name.
+    @Test(arguments: Hostile.allCases, [true, false])
+    func aPathToAProgramRunsNothingExtra(_ hostile: Hostile, _ link: Bool) throws {
+        let h = try TestHome()
+        let two = try h.makeProfile("two")
+        let r = try rig(for: two, home: h, link: link, inside: hostile.text)
+        let plain = try rig(for: two, home: try TestHome(), link: link)
+        #expect(Launcher.pdctlCall(r.env, appProgram: r.program.path).allSatisfy { $0 == "pdctl" || $0.contains(hostile.text) })
+        #expect(Launcher.command(for: two, env: r.env).contains(hostile.text))
+        let forms = [("script", Launcher.script(for: two, cwd: nil, env: r.env, appProgram: r.program.path),
+                      Launcher.script(for: two, cwd: nil, env: plain.env, appProgram: plain.program.path)),
+                     ("shim", Launcher.shimText(two, env: r.env, appProgram: r.program.path),
+                      Launcher.shimText(two, env: plain.env, appProgram: plain.program.path))]
+        for (name, text, ordinary) in forms {
+            try? FileManager.default.removeItem(at: r.marker)
+            try? FileManager.default.removeItem(at: r.pdctlArgs)
+            let o = try outcome(file(text, name, in: h).path, in: h.root, canary: r.canary)
+            #expect(o.status == 0, "\(name): \(o.output)")
+            #expect(!FileOps.entryExists(r.canary), "\(name): something in a path ran as a command")
+            #expect((try? String(contentsOf: r.pdctlArgs, encoding: .utf8)) == (link ? "env two\n" : "pdctl env two\n"), "\(name)")
+            #expect(!FileOps.entryExists(r.appStarted), "\(name): the program was called without pdctl first")
+            let m = try #require(waitForMarker(r.marker, seconds: 10), "\(name)")
+            #expect(m["dir"] == two.dir.path, "\(name)")
+            // Outside its quoted values, the text is the same as one written with ordinary paths.
+            #expect(try skeleton(text) == skeleton(ordinary), "\(name)")
+            #expect(try !skeleton(text).contains("PD_CANARY"), "\(name)")
+        }
+    }
+
+    // MARK: The command file's own name
+
+    static let oddSlugs: [String] = Hostile.allCases.map(\.text) + ["../../outside", "a/b", ""]
+
+    /// A slug read from a damaged list goes into the file's name only in its plain form. It can neither move the
+    /// file out of the app's tmp folder nor put odd characters into the name the terminal is handed.
+    @Test(arguments: LaunchTests.oddSlugs)
+    func aSlugCannotMoveOrRenameTheCommandFile(_ slug: String) throws {
+        let h = try TestHome()
+        var two = try h.makeProfile("two")
+        two.slug = slug
+        let r = try rig(for: two, home: h)
+        let file = try Launcher.writeCommandFile(two, cwd: nil, env: r.env)
+        let name = file.lastPathComponent
+        #expect(try FileManager.default.contentsOfDirectory(atPath: r.env.tmpDir.path) == [name], "the one new file sits in the tmp folder itself")
+        #expect(name.hasPrefix("launch-") && name.hasSuffix(".command"))
+        let plainCharacters = Set("abcdefghijklmnopqrstuvwxyz0123456789-.")
+        #expect(name.allSatisfy(plainCharacters.contains), "\(name)")
+        let o = try outcome(file.path, in: h.root, canary: r.canary)
+        #expect(o.status == 0, "\(o.output)")
+        #expect(!FileOps.entryExists(r.canary), "something in the script ran as a command")
+        _ = try #require(waitForMarker(r.marker, seconds: 10))
+        // The script inside still asks for the slug as it is.
+        #expect(try String(contentsOf: r.pdctlArgs, encoding: .utf8) == "env " + slug + "\n")
+        #expect(!FileOps.entryExists(file), "removed itself")
     }
 
     // MARK: Without the pdctl link

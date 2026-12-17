@@ -5,6 +5,8 @@ import Foundation
 /// can therefore never add a line or a command to a script.
 struct ShellText {
     private(set) var text = ""
+    /// Made empty, and only empty: no starting text can be passed in.
+    init() {}
     mutating func fixed(_ literal: StaticString) { text += literal.description }
     mutating func word(_ value: String) { text += value.shellQuoted }
     /// Several quoted values with one space between them.
@@ -15,7 +17,8 @@ struct ShellText {
 /// `codex-<name>` shims (§6.6). Secrets are never written to disk: scripts call `pdctl env <slug>` when they run.
 ///
 /// Every script and shim here is built with `ShellText`. `scripts/test.sh` also refuses, in this file, string
-/// interpolation, an account's name anywhere but in a quoted value, and anything added to finished shell text.
+/// interpolation, an account's name anywhere but in a quoted value, any change to `ShellText` itself, anything
+/// added to finished shell text, and a file written from anything but that text.
 public enum Launcher {
     // Keep recognizing commands written before the app was renamed to Ornetic.
     public static let shimMarker = "# profile-deck shim"
@@ -77,7 +80,10 @@ public enum Launcher {
     /// Writes a one-shot `.command` file (mode 0700) in the app's tmp folder.
     public static func writeCommandFile(_ identity: Identity, cwd: URL?, env: PDEnvironment, extraArgs: [String] = []) throws -> URL {
         try FileOps.ensureDirectory(env.tmpDir, mode: 0o700)
-        let file = env.tmpDir.appendingPathComponent("launch-" + identity.slug + "-" + Catalog.newID() + ".command")
+        // The slug goes into the file's name in its plain form (letters, digits, hyphens). A slug read from a
+        // damaged list can then neither point the file somewhere else nor put odd characters into the name the
+        // terminal is handed. The script inside still asks for the slug as it is.
+        let file = env.tmpDir.appendingPathComponent("launch-" + Slug.sanitize(identity.slug) + "-" + Catalog.newID() + ".command")
         try FileOps.atomicWrite(Data(script(for: identity, cwd: cwd, env: env, extraArgs: extraArgs, selfDeleting: true).utf8), to: file, mode: 0o700)
         return file
     }

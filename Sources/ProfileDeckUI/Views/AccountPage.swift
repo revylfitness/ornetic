@@ -311,7 +311,7 @@ struct RemoveAccountSheet: View {
                 Text("Its folder stays where it is. Ornetic just stops showing it.")
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let plan, plan.loginInFolder, plan.folder != nil {
+            if let plan, plan.loginGoesToTrash {
                 Text(CodexLoginFile.goesToTrash)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("account.remove.loginInFolder")
