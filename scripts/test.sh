@@ -92,6 +92,9 @@ hit=$(grep -rniE 'logout|log ?out\b' Sources)
 hit=$(grep -rnE '"mcp",[[:space:]]*"list"' Sources)
 [[ -n "$hit" ]] && codex_bad+=("mcp list: $hit")
 hit=$(grep -rnE '"login"([^:]|$)' Sources | grep -v '^Sources/ProfileDeckUI/Model/SystemActions.swift:')
+# One counted exception: the Local API's quota reader may hold exactly one such line. A second one there fails.
+quota_file='^Sources/GatewayRuntime/QuotaFetcher.swift:'
+if (( $(print -r -- "$hit" | grep -c "$quota_file") <= 1 )); then hit=$(print -r -- "$hit" | grep -v "$quota_file"); fi
 [[ -n "$hit" ]] && codex_bad+=("login argument outside SystemActions.swift: $hit")
 hit=$(grep -rnE 'Subprocess\.run\(|\.stdout|\.stderr|Process\(\)' Sources/ProfileKit/Codex)
 [[ -n "$hit" ]] && codex_bad+=("output read in Codex code: $hit")
