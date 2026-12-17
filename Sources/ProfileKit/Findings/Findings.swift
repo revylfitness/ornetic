@@ -178,7 +178,7 @@ public enum ProfileManager {
         public var sharesFolderWith: [String]
         /// The Keychain account that picks the login item (Codex only).
         public var keychainAccount: String? = nil
-        /// Codex keeps this home's login in the folder, so it goes to the Trash with it.
+        /// The folder holds the account's login file (Codex or Claude Code), so it goes to the Trash with it.
         public var loginInFolder: Bool = false
         public var tool: Identity.Tool = .claude
     }
@@ -187,10 +187,12 @@ public enum ProfileManager {
         // Folder peers are Claude's idea (shared folder-level files); a Codex home is its own.
         let peers = i.isClaude ? scan.groups.folderPeers(of: i).filter { $0 != i.slug } : []
         let st = scan.status(i.slug)
+        // The scan records a login file for Codex only, so Claude Code's is looked for here (presence only).
+        let loginInFolder = i.isCodex ? (st?.loginFile ?? false) : (i.isClaude && ClaudeLoginFile.exists(in: i.dir))
         return RemovalPlan(folder: (i.isDefault || !peers.isEmpty) ? nil : i.dir, keychainService: i.keychainService,
                            keychainItemExists: i.isAntigravity ? false : (st?.keychainItem ?? false),
                            runningSessions: st?.sessions.count ?? 0, sharesFolderWith: peers,
-                           keychainAccount: i.keychainAccount, loginInFolder: i.isCodex && (st?.loginFile ?? false), tool: i.tool)
+                           keychainAccount: i.keychainAccount, loginInFolder: loginInFolder, tool: i.tool)
     }
 
     /// The refusal while sessions use the account.
@@ -204,6 +206,36 @@ public enum ProfileManager {
         return "Quit the \(n) \(what)\(n == 1 ? "" : "s") open in it first."
     }
 
+    /// What Remove says instead of moving a folder that Ornetic's own data lives in.
+    public static let holdsAppData = "Ornetic keeps its own data in this folder, so it can't go to the Trash."
+    /// What Remove says when it can't tell whether the folder is safe to move.
+    public static let cannotCheckFolder = "Ornetic couldn't check this folder, so nothing was moved."
+
+    /// Remove never moves Ornetic's own data. This refuses a folder that is the data folder, holds it, or is
+    /// either of those under another name: a link, another spelling, or a second route to the same folder.
+    /// Both sides are compared by fully resolved path and by device and inode.
+    static func refuseAppData(in folder: URL, env: PDEnvironment) throws {
+        guard FileOps.entryExists(folder) else { return }  // Nothing to move; the Trash reports that itself.
+        guard let real = try? FileOps.strictRealPath(folder),
+              let identity = try? FileOps.directoryIdentity(real)
+        else { throw PDError.refused(cannotCheckFolder) }
+        // The data folder may not exist yet: resolve the deepest part that does and keep the rest of its name.
+        var existing = env.appSupport.standardizedFileURL.path
+        var missing: [String] = []
+        while !FileOps.exists(URL(fileURLWithPath: existing)), existing != "/" {
+            missing.insert((existing as NSString).lastPathComponent, at: 0)
+            existing = (existing as NSString).deletingLastPathComponent
+        }
+        guard let base = try? FileOps.strictRealPath(URL(fileURLWithPath: existing)) else { throw PDError.refused(cannotCheckFolder) }
+        var at = missing.reduce(base) { ($0 as NSString).appendingPathComponent($1) }
+        // The data folder, then each folder above it up to the top.
+        while true {
+            if at == real || (try? FileOps.directoryIdentity(at)) == identity { throw PDError.refused(holdsAppData) }
+            if at == "/" { return }
+            at = (at as NSString).deletingLastPathComponent
+        }
+    }
+
     /// Moves the folder to the Trash and (optionally) deletes the login item via `/usr/bin/security`,
     /// the same tool Claude Code uses, so macOS doesn't prompt (spike S5).
     public static func remove(_ i: Identity, plan: RemovalPlan, deleteLogin: Bool, env: PDEnvironment,
@@ -212,6 +244,7 @@ public enum ProfileManager {
         guard plan.runningSessions == 0 else { throw PDError.precondition(quitFirst(plan)) }
         var notes: [String] = []
         if let folder = plan.folder {
+            try refuseAppData(in: folder, env: env)
             var trashed: NSURL?
             try FileManager.default.trashItem(at: folder, resultingItemURL: &trashed)
             notes.append("Moved \(folder.path) to the Trash")

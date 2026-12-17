@@ -1241,9 +1241,28 @@ public enum UITest {
             h.go(.account("work"))
             h.press("account.remove")
             h.wait("remove sheet") { m.sheet == .removeAccount("work") && h.window.attachedSheet != nil }
+            h.check(h.node("account.remove.loginInFolder", inSheet: true) == nil, "the remove sheet names a login file work doesn't have")
             h.checkWords(h.sheetRoot, "remove sheet")
             h.closeSheet()
             h.check(m.accounts.contains { $0.id == "work" }, "Cancel removed the account")
+
+            // A Claude Code login kept as a file in the folder is named before the folder goes to the Trash.
+            // The file is empty and sits in this made-up home only.
+            let workFolder = m.identity("work")?.dir
+            let madeUp = workFolder.map { FileOps.realPath($0).hasPrefix(FileOps.realPath(m.env.home) + "/") } ?? false
+            h.check(madeUp, "work's folder isn't in the made-up home")
+            if let workFolder, madeUp {
+                let login = ClaudeLoginFile.url(in: workFolder)
+                try? Data().write(to: login)
+                h.press("account.remove")
+                h.wait("remove sheet") { m.sheet == .removeAccount("work") && h.window.attachedSheet != nil }
+                let note = h.node("account.remove.loginInFolder", inSheet: true)?.all().flatMap(\.texts).joined(separator: " ") ?? ""
+                h.check(note.contains(CodexLoginFile.goesToTrash), "the remove sheet doesn't say work's login file goes to the Trash (“\(note)”)")
+                h.checkWords(h.sheetRoot, "remove sheet with a login file")
+                h.closeSheet()
+                try? FileManager.default.removeItem(at: login)
+                h.check(!ClaudeLoginFile.exists(in: workFolder) && m.accounts.contains { $0.id == "work" }, "the made-up login file is still in work")
+            }
 
             addServerFlows(h)
 

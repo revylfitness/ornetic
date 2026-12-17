@@ -24,6 +24,15 @@ public struct LinkItem: Sendable, Hashable, Identifiable {
     public static func named(_ n: String) -> LinkItem? { all.first { $0.name == n } }
 }
 
+/// Claude Code's login file in one account folder. `Links.swift` is the only file that names
+/// `.credentials.json`, and this only ever checks whether the file is there: it never opens it.
+public enum ClaudeLoginFile {
+    public static func url(in folder: URL) -> URL { folder.appendingPathComponent(".credentials.json") }
+
+    /// Whether the folder holds a login file, so Remove can say that it goes to the Trash with the folder.
+    public static func exists(in folder: URL) -> Bool { FileOps.entryExists(url(in: folder)) }
+}
+
 public enum LinkStatus: Sendable, Equatable {
     case source
     case shared
