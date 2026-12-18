@@ -676,7 +676,9 @@ import Testing
         let port = try Port()
         var dependencies = Server.Dependencies.live(helper: built, policy: Self.policy)
         dependencies.temporary = { root }
-        dependencies.timing.listenerRetry = 0.5
+        // Room for a busy Mac: a look that succeeds ends at once, so the longer limits cost nothing.
+        dependencies.timing.listenerRetry = 4
+        dependencies.timing.otherLoopback = 4
         // While the port is looked for, the helper has to be there still: it stays until it is answered.
         let child = Kept<pid_t>(0)
         let there = Kept<[Bool]>([])
@@ -755,6 +757,8 @@ import Testing
         dependencies.temporary = { root }
         // A port that nothing listens on is looked for until the time for that is over, so it is kept short.
         if !listening { dependencies.timing.listenerRetry = 0.2 }
+        // The try at the other loopback address ends at once when nothing answers; the room is for a busy Mac.
+        dependencies.timing.otherLoopback = 4
         let outcomes = Kept<[Outcome]>([])
         let server = try Self.opened(dependencies, result: { outcome in
             outcomes.change { $0.append(outcome) }
@@ -820,6 +824,76 @@ import Testing
         if case .link? = accepted.first {} else { Issue.record("a right start was refused: \(accepted)") }
     }
 
+    @Test func aPortThatOnlyAChildOfTheToolHoldsIsRefusedByTheRealLooks() throws {
+        // The real helper and the real looks, with the test process as the tool. A program the tool started,
+        // in the tool's group, holds the listener alone, as a program would that listens for itself and then
+        // has a link sent that names its own port.
+        let built = try Self.built()
+        let root = try Self.scratch()
+        defer { Self.discard(root) }
+        var dependencies = Server.Dependencies.live(helper: built, policy: Self.policy)
+        dependencies.temporary = { root }
+        // The try at the other loopback address is not what is shown here, and on a busy Mac it can take
+        // longer than its limit, so it is answered at once: nothing is there.
+        dependencies.otherLoopback = { _, _ in .nothing }
+        // A port the tool does not hold is looked at until the time for that is over, so that time is short
+        // where a refusal is all that is awaited.
+        var brief = dependencies
+        brief.timing.listenerRetry = 0.3
+        // Where the tool has to be found holding the port the looks get longer: other tests start programs all
+        // the while, and each of those holds the tool's listening socket for an instant.
+        var patient = dependencies
+        patient.timing.listenerRetry = 3
+        // Hands the test's listening socket to a child in the test's group, and lets the test's own go.
+        func handedToAChild(_ port: Port) throws -> Spawned {
+            let holder = try #require(Spawned("/bin/sleep", ["30"], inheriting: [port.listening]))
+            port.stop()
+            var found: [Server.Listener] = []
+            let alone = Self.waitUntil {
+                found = Server.tableListeners(on: port.number) ?? []
+                return found.map { $0.pid } == [holder.pid]
+            }
+            #expect(alone, "the child holds the port alone: \(found)")
+            #expect(found.first?.group == getpgrp(), "in the tool's group")
+            return holder
+        }
+
+        // At the first check: the link names the port that only the child holds.
+        let first = try Port()
+        let holder = try handedToAChild(first)
+        defer { holder.stop() }
+        let refused = Kept<[Outcome]>([])
+        let server = try Self.opened(brief, result: { outcome in
+            refused.change { $0.append(outcome) }
+        })
+        defer { _ = server.removeFolder() }
+        server.tool(try Self.me())
+        let unanswered = try Self.helper(of: server, [Self.link(port: first.number)]).finish()
+        #expect(unanswered.quiet)
+        #expect(Self.waitUntil { !refused.get().isEmpty })
+        #expect(refused.get() == Self.unconfirmed)
+        #expect(!server.confirm())
+
+        // At the second check: the link is accepted while the tool listens, and then the tool's listener goes
+        // to a child and the tool's own is let go. The last look lasts as long as the looks are given.
+        let second = try Port()
+        let accepted = Kept<[Outcome]>([])
+        let later = try Self.opened(patient, result: { outcome in
+            accepted.change { $0.append(outcome) }
+        })
+        defer { _ = later.removeFolder() }
+        later.tool(try Self.me())
+        let answered = try Self.helper(of: later, [Self.link(port: second.number)]).finish()
+        #expect(answered.quiet)
+        #expect(Self.waitUntil { !accepted.get().isEmpty })
+        if case .link? = accepted.get().first {} else { Issue.record("a right start was refused: \(accepted.get())") }
+        #expect(later.confirm(), "the tool itself listens")
+        let heir = try handedToAChild(second)
+        defer { heir.stop() }
+        #expect(!later.confirm(), "only a child of the tool holds the port now")
+        #expect(accepted.get().count == 1)
+    }
+
     @Test func theOtherLoopbackIsReallyTriedBeforeALinkIsAccepted() throws {
         let real: (inout Server.Dependencies) -> Void = { $0.otherLoopback = { Server.connectedLoopback(port: $0, within: $1) } }
         // The table shows the tool's listener alone, and yet something answers on the same port at ::1.
@@ -842,11 +916,13 @@ import Testing
             #expect(got.outcomes == Self.unconfirmed && got.answer == .closed)
             #expect(Self.clock() - began >= 0.15, "the try was given its time")
         }
-        // With nothing at all on the number there, the same kind of link is accepted.
+        // With nothing at all on the number there, the same kind of link is accepted. A number nothing holds
+        // says so at once on a quiet Mac; on a busy one that was seen to take longer than the usual limit of
+        // the try, so the try gets a long one here.
         let port = try Port()
         defer { port.stop() }
         let quiet = Self.link(port: port.number)
-        try Self.withTrial(adjust: real) { trial in
+        try Self.withTrial(Server.Timing(read: 20, otherLoopback: 8), adjust: real) { trial in
             let got = try Self.exchange(trial, Self.framed(quiet))
             #expect(got.outcomes == Self.policy.accept(Array(quiet.utf8)).map { [.link($0)] })
             #expect(got.answer == .byte(Server.answer))
@@ -962,6 +1038,39 @@ import Testing
         let ran = try Self.helper([text], socket: nil, more: others).finish()
         #expect(ran.quiet && ran.seconds < 4)
         #expect(post.taken(within: 0.2) == nil, "nobody connected")
+    }
+
+    @Test func theHelperConnectsToAPathOfOneHundredBytesAndToNoLongerOne() throws {
+        // Ornetic makes no socket path of more than one hundred bytes, so the helper goes to none. A socket of
+        // the test's own listens at each of these paths: the system itself takes paths of up to 103 bytes.
+        #expect(Server.longestSocketPath == 100)
+        let root = try Self.scratch(short: true)
+        defer { Self.discard(root) }
+        let text = Self.link(port: 54_321)
+        let room = 100 - root.path.utf8.count - 1
+        try #require(room >= 1)
+        for (bytes, connects) in [(99, true), (100, true), (101, false), (102, false), (103, false)] {
+            let path = root.path + "/" + String(repeating: "s", count: room + bytes - 100)
+            #expect(path.utf8.count == bytes)
+            let post = try #require(Post(path), "a socket of the test's own at a path of \(bytes) bytes")
+            defer { post.close() }
+            let helper = try Self.helper([text], socket: path)
+            if connects {
+                let connection = try #require(post.taken(), "the helper connects to a path of \(bytes) bytes")
+                defer { close(connection) }
+                let got = Self.received(connection, within: Self.limit)
+                #expect(got.ended && got.bytes == Self.framed(text), "the link whole, to a path of \(bytes) bytes")
+                var answer = Server.answer
+                #expect(send(connection, &answer, 1, 0) == 1)
+                let ran = helper.finish()
+                #expect(ran.quiet && ran.seconds < 4, "\(bytes) bytes")
+            } else {
+                // It ends at once, with status 0 and nothing written, and nobody ever connected.
+                let ran = helper.finish()
+                #expect(ran.quiet && ran.seconds < 4, "\(bytes) bytes: status \(String(describing: ran.status)) after \(ran.seconds) s")
+                #expect(post.taken(within: 0.3) == nil, "nobody connected to a path of \(bytes) bytes")
+            }
+        }
     }
 
     @Test func theHelperIsGoneAfterFiveSecondsWhateverTheOtherSideDoes() throws {
@@ -1207,6 +1316,8 @@ import Testing
             ("the table cannot be read", { $0.listeners.change { $0 = [nil] } }, port),
             ("a listener outside the group", { $0.listeners.change { $0 = [[Fake.listener(pid: 77, group: 77)]] } }, port),
             ("a listener outside the group beside the tool's", { $0.listeners.change { $0 = [[Fake.listener(), Fake.listener(pid: 77, group: 77)]] } }, port),
+            ("a listener that only another process of the tool's group holds", { $0.listeners.change { $0 = [[Fake.listener(pid: Fake.tool.pid + 5)]] } }, port),
+            ("a listener that only two other processes of the tool's group hold", { $0.listeners.change { $0 = [[Fake.listener(pid: Fake.tool.pid + 5), Fake.listener(pid: Fake.tool.pid + 6)]] } }, port),
             ("a listener whose group cannot be read", { $0.listeners.change { $0 = [[Fake.listener(group: nil)]] } }, port),
             ("a listener on every address", { $0.listeners.change { $0 = [[Fake.listener(address: [0, 0, 0, 0])]] } }, port),
             ("a listener on another address of the loopback", { $0.listeners.change { $0 = [[Fake.listener(address: [127, 0, 0, 2])]] } }, port),
@@ -1262,6 +1373,45 @@ import Testing
         try Self.withTrial(script: script) { trial in
             let got = try Self.exchange(trial, trial.good)
             #expect(got.outcomes == trial.accepted && got.answer == .byte(Server.answer))
+        }
+    }
+
+    @Test func theToolItselfMustHoldThePortOfTheLink() throws {
+        // A program the tool started is in the tool's group. It could listen on a port of its own, become the
+        // helper, and send a link that names its port: so the tool's own process has to be among the holders.
+        let member = Fake.listener(pid: Fake.tool.pid + 5)
+        let outsider = Fake.listener(pid: 77, group: 77)
+        let holders: [(name: String, found: [Server.Listener], fits: Bool)] = [
+            ("the tool alone", [Fake.listener()], true),
+            ("the tool and another process of its group", [Fake.listener(), member], true),
+            ("another process of its group and the tool", [member, Fake.listener()], true),
+            ("only another process of its group", [member], false),
+            ("only two other processes of its group", [member, Fake.listener(pid: Fake.tool.pid + 6)], false),
+            ("the tool and a process outside its group", [Fake.listener(), outsider], false),
+            ("another process of its group and one outside it", [member, outsider], false),
+        ]
+        for entry in holders {
+            // The first check, made while the sender is connected.
+            let first = Script()
+            first.listeners.change { $0 = [entry.found] }
+            try Self.withTrial(Server.Timing(listenerRetry: 0.1, listenerPause: 0.02), script: first) { trial in
+                let got = try Self.exchange(trial, trial.good)
+                #expect(got.outcomes == (entry.fits ? trial.accepted : Self.unconfirmed), "\(entry.name)")
+                #expect(got.answer == (entry.fits ? .byte(Server.answer) : .closed), "\(entry.name)")
+                #expect(trial.server.confirm() == entry.fits, "\(entry.name)")
+            }
+            // The second check, of a link that was accepted while the tool alone held the port.
+            let second = Script()
+            try Self.withTrial(Server.Timing(listenerRetry: 0.1, listenerPause: 0.02), script: second) { trial in
+                let got = try Self.exchange(trial, trial.good)
+                #expect(got.outcomes == trial.accepted, "\(entry.name)")
+                #expect(trial.server.confirm(), "\(entry.name): the tool holds the port")
+                second.listeners.change { $0 = [entry.found] }
+                #expect(trial.server.confirm() == entry.fits, "\(entry.name), at the second check")
+                second.listeners.change { $0 = [[Fake.listener()]] }
+                #expect(trial.server.confirm(), "\(entry.name): the tool holds the port alone again")
+                #expect(second.count("sender") == 2, "\(entry.name): the second check never looks at the sender")
+            }
         }
     }
 
@@ -1473,7 +1623,10 @@ import Testing
                 }
                 if holds {
                     entered.signal()
-                    release.wait()
+                    // The test lets the relay go on. A test that never does fails here and does not hang.
+                    if release.wait(timeout: .now() + 2 * AccountLoginRelayTests.limit) == .timedOut {
+                        Issue.record("aLinkWhoseSenderCannotBeAnsweredIsRefused: the held look was never let go")
+                    }
                 }
                 return look(port, limit)
             }
@@ -1564,8 +1717,8 @@ import Testing
 
             var asked = script.asked.get().count
             #expect(trial.server.confirm())
-            #expect(Array(script.asked.get().dropFirst(asked)) == ["current", "start", "listeners", "other"],
-                    "the attempt, the tool and the port; the helper is no part of it")
+            #expect(Array(script.asked.get().dropFirst(asked)) == ["current", "start", "listeners", "other", "current"],
+                    "the attempt, the tool, the port, and the attempt once more; the helper is no part of it")
             #expect(script.ports.get().allSatisfy { $0 == Fake.port })
 
             let changes: [(name: String, change: () -> Void, restore: () -> Void)] = [
@@ -1576,6 +1729,8 @@ import Testing
                 ("nothing listens any more", { script.listeners.change { $0 = [[]] } }, { script.listeners.change { $0 = [[Fake.listener()]] } }),
                 ("the table cannot be read", { script.listeners.change { $0 = [nil] } }, { script.listeners.change { $0 = [[Fake.listener()]] } }),
                 ("a listener outside the group", { script.listeners.change { $0 = [[Fake.listener(), Fake.listener(pid: 9, group: 9)]] } }, { script.listeners.change { $0 = [[Fake.listener()]] } }),
+                ("a listener that only another process of the tool's group holds", { script.listeners.change { $0 = [[Fake.listener(pid: Fake.tool.pid + 5)]] } }, { script.listeners.change { $0 = [[Fake.listener()]] } }),
+                ("a listener that only two other processes of the tool's group hold", { script.listeners.change { $0 = [[Fake.listener(pid: Fake.tool.pid + 5), Fake.listener(pid: Fake.tool.pid + 6)]] } }, { script.listeners.change { $0 = [[Fake.listener()]] } }),
                 ("a listener on every address", { script.listeners.change { $0 = [[Fake.listener(address: [0, 0, 0, 0])]] } }, { script.listeners.change { $0 = [[Fake.listener()]] } }),
                 ("a listener of the other family", { script.listeners.change { $0 = [[Fake.listener(ipv4: false, address: [])]] } }, { script.listeners.change { $0 = [[Fake.listener()]] } }),
                 ("the other loopback answers", { script.other.change { $0 = .answers } }, { script.other.change { $0 = .nothing } }),
@@ -1589,23 +1744,6 @@ import Testing
                 entry.restore()
                 #expect(trial.server.confirm(), "\(entry.name), put right again")
             }
-
-            // A port that is not listened on as it must be is looked at again, and what fits at a later look
-            // within the time confirms: a holder that was there for an instant refuses nothing.
-            script.listeners.change { $0 = [[], [Fake.listener(), Fake.listener(pid: 9, group: 9)], nil, [Fake.listener()]] }
-            asked = script.asked.get().count
-            #expect(trial.server.confirm())
-            #expect(Array(script.asked.get().dropFirst(asked)) == ["current", "start", "listeners", "listeners", "listeners", "listeners", "other"])
-            // And what never fits is looked at for as long as allowed and no longer.
-            script.listeners.change { $0 = [[]] }
-            asked = script.count("listeners")
-            let began = Self.clock()
-            #expect(!trial.server.confirm())
-            let took = Self.clock() - began
-            #expect(took >= 0.09 && took < 5, "\(took) s")
-            #expect(script.count("listeners") >= asked + 3)
-            script.listeners.change { $0 = [[Fake.listener()]] }
-            #expect(trial.server.confirm())
             #expect(script.count("sender") == 2, "the helper was looked at for the link only")
 
             trial.server.close()
@@ -1613,11 +1751,79 @@ import Testing
             #expect(!trial.server.confirm(), "a closed relay confirms nothing")
             #expect(script.asked.get().count == asked)
         }
+        // A port that is not listened on as it must be is looked at again, and what fits at a later look within
+        // the time confirms: a holder that was there for an instant refuses nothing. The time to look is long
+        // here, as the check ends at the look that fits and four looks are to be had whatever else the Mac does.
+        let later = Script()
+        try Self.withTrial(Server.Timing(listenerRetry: 10, listenerPause: 0.02), script: later) { trial in
+            let got = try Self.exchange(trial, trial.good)
+            #expect(got.outcomes == trial.accepted)
+            later.listeners.change { $0 = [[], [Fake.listener(), Fake.listener(pid: 9, group: 9)], nil, [Fake.listener()]] }
+            let asked = later.asked.get().count
+            let began = Self.clock()
+            #expect(trial.server.confirm())
+            #expect(Self.clock() - began < 9, "the check ends at the look that fits")
+            #expect(Array(later.asked.get().dropFirst(asked))
+                        == ["current", "start", "listeners", "listeners", "listeners", "listeners", "other", "current"])
+            #expect(later.count("sender") == 2, "the helper was looked at for the link only")
+        }
+        // And what never fits is looked at for as long as allowed and no longer.
+        let never = Script()
+        try Self.withTrial(Server.Timing(listenerRetry: 1, listenerPause: 0.02), script: never) { trial in
+            let got = try Self.exchange(trial, trial.good)
+            #expect(got.outcomes == trial.accepted)
+            never.listeners.change { $0 = [[]] }
+            let asked = never.count("listeners")
+            let began = Self.clock()
+            #expect(!trial.server.confirm())
+            let took = Self.clock() - began
+            #expect(took >= 0.9 && took < 10, "\(took) s")
+            #expect(never.count("listeners") >= asked + 3)
+            never.listeners.change { $0 = [[Fake.listener()]] }
+            #expect(trial.server.confirm())
+            #expect(never.count("sender") == 2, "the helper was looked at for the link only")
+        }
         // After a refusal there is nothing to confirm.
         try Self.withTrial { trial in
             let got = try Self.exchange(trial, Self.framed("https://example.invalid/"))
             #expect(got.outcomes == Self.unknown)
             #expect(!trial.server.confirm())
+        }
+    }
+
+    @Test func anAttemptThatEndsWhileTheSecondCheckLooksConfirmsNothing() throws {
+        // The attempt is asked about first and, as the looks at the port may take a while, once more when
+        // everything else is found right. Here it ends at the first of those looks.
+        let script = Script()
+        let ending = Kept(false)
+        try Self.withTrial(Server.Timing(listenerRetry: 10, listenerPause: 0.02), script: script, adjust: { dependencies in
+            let look = dependencies.listeners
+            dependencies.listeners = { port in
+                if ending.get() { script.current.change { $0 = false } }
+                return look(port)
+            }
+        }) { trial in
+            let got = try Self.exchange(trial, trial.good)
+            #expect(got.outcomes == trial.accepted)
+            #expect(trial.server.confirm(), "the attempt is the current one")
+
+            // The port is found right at the third look, and everything after it too.
+            script.listeners.change { $0 = [[], [], [Fake.listener()]] }
+            ending.change { $0 = true }
+            var asked = script.asked.get().count
+            #expect(!trial.server.confirm(), "the attempt ended while the port was looked for")
+            #expect(Array(script.asked.get().dropFirst(asked))
+                        == ["current", "start", "listeners", "listeners", "listeners", "other", "current"],
+                    "every look was made and found right; the attempt was asked about last, and had ended")
+
+            // The same looks with the attempt still the current one confirm.
+            ending.change { $0 = false }
+            script.current.change { $0 = true }
+            script.listeners.change { $0 = [[], [], [Fake.listener()]] }
+            asked = script.asked.get().count
+            #expect(trial.server.confirm())
+            #expect(Array(script.asked.get().dropFirst(asked))
+                        == ["current", "start", "listeners", "listeners", "listeners", "other", "current"])
         }
     }
 
@@ -1742,7 +1948,10 @@ import Testing
         try Self.withTrial(adjust: { dependencies in
             dependencies.listeners = { _ in
                 entered.signal()
-                release.wait()
+                // The test lets the look go on. A test that never does fails here and does not hang.
+                if release.wait(timeout: .now() + 2 * AccountLoginRelayTests.limit) == .timedOut {
+                    Issue.record("nothingIsDeliveredAfterClose: the held look at the port was never let go")
+                }
                 return [Fake.listener()]
             }
         }) { trial in
@@ -2310,31 +2519,36 @@ import Testing
 
     @Test func theRealLookThroughTheProcessTableSeesWhatListens() throws {
         let group = getpgrp()
+        // The test process holds every listener here, so it is the tool.
+        let me = Server.Tool(pid: getpid(), group: group, started: 1)
         // The tool's kind of listener.
         let port = try Port()
         #expect(Self.shows(port.number, [Server.Listener(pid: getpid(), group: group, ipv4: true, address: [127, 0, 0, 1])]))
-        #expect(Self.waitUntil { Server.fits(Server.tableListeners(on: port.number), group: group) })
-        #expect(!Server.fits(Server.tableListeners(on: port.number), group: group + 1))
+        #expect(Self.waitUntil { Server.fits(Server.tableListeners(on: port.number), tool: me) })
+        #expect(!Server.fits(Server.tableListeners(on: port.number), tool: Server.Tool(pid: getpid(), group: group + 1, started: 1)),
+                "the tool's group is another")
+        #expect(!Server.fits(Server.tableListeners(on: port.number), tool: Server.Tool(pid: Fake.tool.pid, group: group, started: 1)),
+                "the tool is another process of the group")
         // On every address.
         let every = try #require(Self.tcp("0.0.0.0", listening: true))
         defer { close(every.socket) }
         #expect(Self.shows(every.port, [Server.Listener(pid: getpid(), group: group, ipv4: true, address: [0, 0, 0, 0])]))
-        #expect(!Server.fits(Server.tableListeners(on: every.port), group: group))
+        #expect(!Server.fits(Server.tableListeners(on: every.port), tool: me))
         // On the other loopback.
         let six = try OtherLoopback(listening: true)
         defer { six.stop() }
         #expect(Self.shows(six.number, [Server.Listener(pid: getpid(), group: group, ipv4: false, address: [])]))
-        #expect(!Server.fits(Server.tableListeners(on: six.number), group: group))
+        #expect(!Server.fits(Server.tableListeners(on: six.number), tool: me))
         // On every address of both families at once.
         let both = try #require(Self.tcp("::", listening: true, onlySix: false))
         defer { close(both.socket) }
         #expect(Self.shows(both.port, [Server.Listener(pid: getpid(), group: group, ipv4: false, address: [])]))
-        #expect(!Server.fits(Server.tableListeners(on: both.port), group: group))
+        #expect(!Server.fits(Server.tableListeners(on: both.port), tool: me))
         // Holding a port without listening on it.
         let held = try #require(Self.tcp("127.0.0.1", listening: false))
         defer { close(held.socket) }
         #expect(Server.tableListeners(on: held.port) == [])
-        #expect(!Server.fits(Server.tableListeners(on: held.port), group: group))
+        #expect(!Server.fits(Server.tableListeners(on: held.port), tool: me))
         // No port at all.
         #expect(Server.tableListeners(on: 0) == nil && Server.tableListeners(on: 65_536) == nil && Server.tableListeners(on: -1) == nil)
         // A list of processes that came back full may have left some out: it is not used, whatever it shows.
@@ -2343,12 +2557,26 @@ import Testing
         #expect(Self.waitUntil { Server.tableListeners(on: port.number, room: 1_000_000)?.map { $0.pid } == [getpid()] },
                 "with room to spare the same look shows the listener")
 
-        #expect(!Server.fits(nil, group: group) && !Server.fits([], group: group))
-        #expect(Server.fits([Fake.listener()], group: Fake.tool.group))
-        #expect(Server.fits([Fake.listener(), Fake.listener(pid: 3)], group: Fake.tool.group))
-        #expect(!Server.fits([Fake.listener()], group: 0) && !Server.fits([Fake.listener()], group: -1))
-        #expect(!Server.fits([Fake.listener(group: nil)], group: Fake.tool.group))
-        #expect(!Server.fits([Fake.listener(group: 0)], group: 0) && !Server.fits([Fake.listener(group: nil)], group: 0))
+        #expect(!Server.fits(nil, tool: me) && !Server.fits([], tool: me))
+        #expect(Server.fits([Fake.listener()], tool: Fake.tool))
+        #expect(Server.fits([Fake.listener(), Fake.listener(pid: 3)], tool: Fake.tool))
+        #expect(Server.fits([Fake.listener(pid: 3), Fake.listener()], tool: Fake.tool), "in whatever order they are found")
+        // The tool itself has to be among the holders: other processes of its group are not enough.
+        #expect(!Server.fits([Fake.listener(pid: 3)], tool: Fake.tool))
+        #expect(!Server.fits([Fake.listener(pid: 3), Fake.listener(pid: 4)], tool: Fake.tool))
+        #expect(!Server.fits([Fake.listener(), Fake.listener(pid: 3, group: 3)], tool: Fake.tool), "one holder is outside the group")
+        #expect(!Server.fits([Fake.listener(pid: 3, group: 3)], tool: Fake.tool))
+        let pid = Fake.tool.pid
+        for group in [0, -1] as [pid_t] {
+            #expect(!Server.fits([Fake.listener()], tool: Server.Tool(pid: pid, group: group, started: 1)), "group \(group)")
+            #expect(!Server.fits([Fake.listener(group: group)], tool: Server.Tool(pid: pid, group: group, started: 1)), "group \(group)")
+        }
+        #expect(!Server.fits([Fake.listener(group: nil)], tool: Fake.tool))
+        #expect(!Server.fits([Fake.listener(group: nil)], tool: Server.Tool(pid: pid, group: 0, started: 1)))
+        // A tool without a number of its own holds nothing.
+        for none in [0, -1] as [pid_t] {
+            #expect(!Server.fits([Fake.listener(pid: none)], tool: Server.Tool(pid: none, group: Fake.tool.group, started: 1)), "tool \(none)")
+        }
     }
 
     @Test func aListenerSharedWithAProcessOutsideTheGroupDoesNotFit() throws {
@@ -2363,11 +2591,13 @@ import Testing
         }
         #expect(both, "the test process and the child hold it: \(found)")
         #expect(found.first { $0.pid == outside.pid }?.group == outside.pid)
-        #expect(!Server.fits(found, group: getpgrp()))
-        #expect(!Server.fits(found, group: outside.pid))
+        // Whichever of the two holders is taken for the tool, the other one is outside its group.
+        let me = Server.Tool(pid: getpid(), group: getpgrp(), started: 1)
+        #expect(!Server.fits(found, tool: me))
+        #expect(!Server.fits(found, tool: Server.Tool(pid: outside.pid, group: outside.pid, started: 1)))
         outside.stop()
 
-        // A child in the tool's own group that holds it is fine.
+        // A child in the tool's own group that holds it beside the tool is fine. The tool is the test process.
         let inside = try #require(Spawned("/bin/sleep", ["30"], inheriting: [port.listening]))
         defer { inside.stop() }
         var again: [Server.Listener] = []
@@ -2376,7 +2606,24 @@ import Testing
             return Set(again.map { $0.pid }) == [getpid(), inside.pid]
         }
         #expect(two, "the test process and the child hold it: \(again)")
-        #expect(Server.fits(again, group: getpgrp()))
+        #expect(Server.fits(again, tool: me))
+        // Either of the two holders may be the tool; a tool that is neither of them holds nothing.
+        let child = Server.Tool(pid: inside.pid, group: getpgrp(), started: 1)
+        #expect(Server.fits(again, tool: child))
+        #expect(!Server.fits(again, tool: Server.Tool(pid: Fake.tool.pid, group: getpgrp(), started: 1)))
+
+        // The test process lets its own socket go, and the child holds the listener alone. That is what a
+        // program does that listens for itself inside the tool's group: the tool does not hold the port.
+        port.stop()
+        var last: [Server.Listener] = []
+        let alone = Self.waitUntil {
+            last = Server.tableListeners(on: port.number) ?? []
+            return last.map { $0.pid } == [inside.pid]
+        }
+        #expect(alone, "the child holds it alone: \(last)")
+        #expect(last.first?.group == getpgrp() && last.first?.address == [127, 0, 0, 1], "in the same group, on the loopback")
+        #expect(!Server.fits(last, tool: me), "the tool is not among the holders")
+        #expect(Server.fits(last, tool: child), "and the same look fits for the process that does hold it")
     }
 
     @Test func theRealTryAtTheOtherLoopbackTellsWhetherSomethingAnswers() throws {

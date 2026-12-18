@@ -291,6 +291,8 @@ import Testing
     }
 
     /// Runs `body` on a thread of its own that blocks one signal for itself. No other thread's mask changes.
+    /// Nil when the signal could not be blocked, and also, with a failure recorded, when `body` has not come
+    /// back within twice the time a test waits for anything.
     static func onAThreadBlocking<T: Sendable>(_ signal: Int32, _ body: @escaping @Sendable () -> T) -> T? {
         let answer = Answer<T>(), done = DispatchSemaphore(value: 0)
         Thread {
@@ -300,8 +302,122 @@ import Testing
             if pthread_sigmask(SIG_BLOCK, &blocked, nil) == 0 { answer.value = body() }
             done.signal()
         }.start()
-        done.wait()
+        guard done.wait(timeout: .now() + 2 * limit) == .success else {
+            Issue.record("the thread that blocks signal \(signal) has not come back")
+            return nil
+        }
         return answer.value
+    }
+
+    /// A call that runs on a thread of its own, and whose answer a test waits for only so long. The thread is
+    /// the call's alone, so the call begins at once: work handed to a queue that the whole process shares can
+    /// begin many seconds late when the machine is busy.
+    final class Pending<T: Sendable>: @unchecked Sendable {   // `held` is guarded by `lock`
+        private let lock = NSLock()
+        private var held: T?
+        private let done = DispatchSemaphore(value: 0)
+
+        init(_ body: @escaping @Sendable () -> T) {
+            Thread {
+                let value = body()
+                self.lock.lock()
+                self.held = value
+                self.lock.unlock()
+                self.done.signal()
+            }.start()
+        }
+
+        /// The call's answer, or nil when it has not come back within the time given. It may be asked again.
+        func answer(within seconds: TimeInterval = 2 * SubprocessStreamTests.limit) -> T? {
+            guard done.wait(timeout: .now() + seconds) == .success else { return nil }
+            done.signal()
+            lock.lock()
+            defer { lock.unlock() }
+            return held
+        }
+    }
+
+    /// A child that a receiver of its pieces needs before the test has it.
+    final class ChildBox: @unchecked Sendable {   // `held` is guarded by `lock`
+        private let lock = NSLock()
+        private var held: StreamedChild?
+
+        func set(_ child: StreamedChild) { lock.lock(); held = child; lock.unlock() }
+        var value: StreamedChild? { lock.lock(); defer { lock.unlock() }; return held }
+    }
+
+    /// Counts the pieces one child gave, and apart from them those that came after the test saw its stop
+    /// return, and those that came after its end was reported.
+    final class Tally: @unchecked Sendable {   // everything is guarded by `lock`
+        struct Counts: Equatable {
+            var pieces = 0, afterStop = 0, afterEnd = 0
+        }
+
+        private let lock = NSLock()
+        private var counted = Counts()
+        private var stopReturned = false, endReported = false
+
+        func piece() {
+            lock.lock()
+            counted.pieces += 1
+            if stopReturned { counted.afterStop += 1 }
+            if endReported { counted.afterEnd += 1 }
+            lock.unlock()
+        }
+        func noteStopReturned() { lock.lock(); stopReturned = true; lock.unlock() }
+        func noteEnd() { lock.lock(); endReported = true; lock.unlock() }
+        var counts: Counts { lock.lock(); defer { lock.unlock() }; return counted }
+    }
+
+    /// How often something happened on a thread that is not the test's.
+    final class Count: @unchecked Sendable {   // `held` is guarded by `lock`
+        private let lock = NSLock()
+        private var held = 0
+
+        func add() { lock.lock(); held += 1; lock.unlock() }
+        var value: Int { lock.lock(); defer { lock.unlock() }; return held }
+    }
+
+    /// One child whose pieces are counted and not kept.
+    struct Counted: Sendable {
+        let child: StreamedChild
+        let tally: Tally
+        let ends: Ends
+        let signals: Signals
+
+        /// Stops the child if a test left it running, and waits for that no longer than a test may take.
+        func finish() {
+            guard ends.all.isEmpty else { return }
+            let child = self.child
+            _ = Pending { child.stop() }.answer()
+        }
+    }
+
+    /// Starts a child, paused, whose pieces are only counted. Its end is noted in the count before it is added
+    /// to the ends, so once a test has seen the end, every piece that comes later is counted as one after it.
+    /// `inReceiver` runs inside the receiver once the piece is counted; `beforeHanding` runs on the reading
+    /// thread that has read a piece and has not handed it over yet. Signals named in `swallowing` are answered
+    /// as delivered and never sent.
+    static func counted(_ program: String, _ arguments: [String] = [], timing: StreamTiming,
+                        swallowing swallowed: Set<Int32> = [],
+                        inReceiver: (@Sendable () -> Void)? = nil,
+                        beforeHanding: (@Sendable () -> Void)? = nil) throws -> Counted {
+        let tally = Tally(), ends = Ends(), signals = Signals()
+        signals.swallow(swallowed)
+        var seams = StreamSeams()
+        seams.signal = { signals.send($0, $1) }
+        seams.beforeHanding = beforeHanding
+        let receiver: @Sendable (Data) -> Void = { _ in
+            tally.piece()
+            inReceiver?()
+        }
+        let child = try Subprocess.stream(program, arguments, environment: ["PATH=/usr/bin:/bin"], workingFolder: "/",
+                                          output: .pieces(receiver), errors: .nullDevice, timing: timing,
+                                          seams: seams) { end in
+            tally.noteEnd()
+            ends.add(end)
+        }.get()
+        return Counted(child: child, tally: tally, ends: ends, signals: signals)
     }
 
     // MARK: Pieces
@@ -611,10 +727,13 @@ import Testing
     @Test func aStopGivesUpAfterItsLimitsWhenTheChildDoesNotEnd() throws {
         let bench = try Bench()
         defer { bench.finish() }
+        // The child is one process and starts no other: when it does end, further down, its group is empty at
+        // that moment, however busy the machine is. A gentle signal that is ignored stays ignored in the
+        // program the shell turns into.
         let script = try bench.script("""
             trap '' TERM
             : > "$1"
-            while :; do /bin/sleep 0.05; done
+            exec /bin/sleep 30
             """)
         let run = try bench.start(script, [bench.path("ready")], timing: StreamTiming(grace: 0.2, confirm: 0.2, drain: 0.2))
         run.signals.swallow([SIGKILL])
@@ -622,7 +741,9 @@ import Testing
         #expect(Self.waitUntil { bench.exists("ready") })
         let before = Self.now()
         #expect(!run.child.stop())
-        #expect(Self.now() - before < 8)
+        // Its limits add up to under two seconds. The time allowed here is only there to tell a stop that
+        // gives up from one that never would.
+        #expect(Self.now() - before < 30)
         #expect(run.ends.all.isEmpty)
         #expect(run.signals.sent == [SIGCONT, SIGTERM, SIGKILL])
         // The test ends its own child, which nothing has collected yet. Now the end is confirmed, and stop says so.
@@ -682,15 +803,19 @@ import Testing
             : > "$1"
             while :; do /bin/sleep 0.05; done
             """)
-        let run = try bench.start(script, [bench.path("ready")], timing: StreamTiming(grace: 0.6))
+        let run = try bench.start(script, [bench.path("ready")], timing: StreamTiming(grace: 1))
         #expect(run.child.resume())
         #expect(Self.waitUntil { bench.exists("ready") })
-        let stopping = DispatchGroup()
-        DispatchQueue.global().async(group: stopping) { _ = run.child.stop() }
+        // The stop has a thread of its own, so it begins at once. The gentle signal goes out in the same hold
+        // of the child's state in which the stop is noted as asked for: once the signal is seen, the resume
+        // below comes after the stop was asked for, and not before, where it would rightly be answered. The
+        // test goes no further without that.
+        let stop = Pending { run.child.stop() }
+        try #require(Self.waitUntil(2 * Self.limit) { run.signals.sent.contains(SIGTERM) })
         // While the stop waits out the grace, a resume is refused.
-        #expect(Self.waitUntil { run.signals.sent.contains(SIGTERM) })
         #expect(!run.child.resume())
-        stopping.wait()
+        let stopped = stop.answer()
+        #expect(stopped != nil, "the stop has not come back")
         #expect(run.signals.sent == [SIGCONT, SIGTERM, SIGKILL])
     }
 
@@ -772,18 +897,24 @@ import Testing
             : > "$1"
             while :; do /bin/sleep 0.05; done
             """)
-        let run = try bench.start(script, [bench.path("ready")], timing: StreamTiming(grace: 0.3))
+        // Time enough to see the group empty after the hard signal, however busy the machine is. It is only
+        // used up when the group does not go.
+        let run = try bench.start(script, [bench.path("ready")], timing: StreamTiming(grace: 0.3, confirm: 5))
         #expect(run.child.resume())
         #expect(Self.waitUntil { bench.exists("ready") })
-        let answers = Pieces(), all = DispatchGroup()
-        for _ in 0..<4 {
-            DispatchQueue.global().async(group: all) { answers.add(Data([run.child.stop() ? 1 : 0])) }
-        }
-        all.wait()
-        #expect(answers.joined == Data([1, 1, 1, 1]))
+        // Each stop has a thread of its own, so the four really are under way together.
+        let stops = (0..<4).map { _ in Pending { run.child.stop() } }
+        let latest = Self.now() + 3 * Self.limit
+        let answers = stops.map { $0.answer(within: max(0, latest - Self.now())) }
+        #expect(answers == [true, true, true, true])
         #expect(run.signals.sent == [SIGCONT, SIGTERM, SIGKILL])
+        // The end is reported by the thread that waited for the child, which can be a moment after a stop
+        // has come back with it. So the end is waited for; the pause after it is only there to show that no
+        // second one follows.
+        let end = StreamedEnd(how: .signaled(SIGKILL), groupGone: true)
+        #expect(run.ends.first(within: 2 * Self.limit) == end)
         usleep(200_000)
-        #expect(run.ends.all == [StreamedEnd(how: .signaled(SIGKILL), groupGone: true)])
+        #expect(run.ends.all == [end])
         #expect(run.child.stop())
     }
 
@@ -844,6 +975,192 @@ import Testing
         #expect(Self.waitUntil { bench.exists("wrote") })
         usleep(300_000)
         #expect(run.output.text == "hello\n")
+        #expect(run.ends.all.count == 1)
+    }
+
+    // MARK: No piece after the end, and none after a stop
+
+    /// Long grace, short drain: a child that ends on the gentle signal is reported well inside the grace, also
+    /// when a reading thread is kept busy and the pipes are given up only after the drain time.
+    static let unhurried = StreamTiming(grace: 6, confirm: 1, drain: 0.3)
+
+    @Test func noPieceArrivesOnceAStopHasReturnedOrTheEndWasReported() throws {
+        let bench = try Bench()
+        defer { bench.finish() }
+        // The child says one line about a hundred times a second until it is ended.
+        let script = try bench.script("while :; do echo x; /bin/sleep 0.01; done")
+        // The same many times over: each stop falls on another moment of the child's talking.
+        for round in 0..<20 {
+            let run = try Self.counted(script, timing: Self.quick)
+            defer { run.finish() }
+            #expect(run.child.resume())
+            #expect(Self.waitUntil { run.tally.counts.pieces >= 2 }, "round \(round)")
+            let confirmed = run.child.stop()
+            run.tally.noteStopReturned()
+            let atReturn = run.tally.counts.pieces
+            #expect(confirmed, "round \(round)")
+            #expect(run.ends.first() == StreamedEnd(how: .signaled(SIGTERM), groupGone: true), "round \(round)")
+            usleep(100_000)
+            let counts = run.tally.counts
+            #expect(counts.pieces == atReturn, "round \(round)")
+            #expect(counts.afterStop == 0, "round \(round)")
+            #expect(counts.afterEnd == 0, "round \(round)")
+            #expect(run.ends.all.count == 1, "round \(round)")
+        }
+    }
+
+    @Test func aStopThatGivesUpCutsThePiecesOffAllTheSame() throws {
+        let bench = try Bench()
+        defer { bench.finish() }
+        // The child does not hear the gentle signal, and the test holds the hard one back, so the child talks
+        // on through the whole stop and after it. Each line also goes into a file, which shows that it does.
+        let script = try bench.script("""
+            trap '' TERM
+            while :; do echo x; echo x >> "$1"; /bin/sleep 0.01; done
+            """)
+        for round in 0..<3 {
+            let said = "said-\(round)"
+            let run = try Self.counted(script, [bench.path(said)],
+                                       timing: StreamTiming(grace: 0.2, confirm: 0.2, drain: 0.2), swallowing: [SIGKILL])
+            #expect(run.child.resume())
+            #expect(Self.waitUntil { run.tally.counts.pieces >= 2 }, "round \(round)")
+            let confirmed = run.child.stop()
+            run.tally.noteStopReturned()
+            let atReturn = run.tally.counts.pieces
+            let saidAtReturn = bench.text(said)?.utf8.count ?? 0
+            #expect(!confirmed, "round \(round)")
+            // The child is given time to say more, and it does. None of it is handed over.
+            #expect(Self.waitUntil { (bench.text(said)?.utf8.count ?? 0) >= saidAtReturn + 20 }, "round \(round)")
+            usleep(100_000)
+            #expect(run.tally.counts.pieces == atReturn, "round \(round)")
+            #expect(run.tally.counts.afterStop == 0, "round \(round)")
+            #expect(run.ends.all.isEmpty, "round \(round)")
+            #expect(run.signals.sent == [SIGCONT, SIGTERM, SIGKILL], "round \(round)")
+            // The test ends its own child, which nothing has collected yet. Its end is reported, and still
+            // nothing more is handed over.
+            #expect(kill(run.child.pid, SIGKILL) == 0, "round \(round)")
+            #expect(run.ends.first(within: 2 * Self.limit)?.how == .signaled(SIGKILL), "round \(round)")
+            usleep(200_000)
+            #expect(run.tally.counts.pieces == atReturn, "round \(round)")
+            #expect(run.tally.counts.afterEnd == 0, "round \(round)")
+            #expect(run.ends.all.count == 1, "round \(round)")
+        }
+    }
+
+    @Test func aPieceThatWasReadButNotYetHandedOverIsDroppedAfterTheEnd() throws {
+        let bench = try Bench()
+        defer { bench.finish() }
+        // Once the child ends by itself, and once it is stopped.
+        for stopped in [false, true] {
+            let gate = Gate(), reached = Count(), passed = Count()
+            let script = try bench.script(stopped ? "echo x\nexec /bin/sleep 30" : "echo x",
+                                          named: stopped ? "stopped.sh" : "alone.sh")
+            // The reading thread has read the child's one line and is held before it hands it over.
+            let run = try Self.counted(script, timing: Self.unhurried, beforeHanding: {
+                reached.add()
+                gate.wait()
+                passed.add()
+            })
+            defer {
+                gate.open()
+                run.finish()
+            }
+            #expect(run.child.resume())
+            #expect(Self.waitUntil { reached.value == 1 }, "stopped: \(stopped)")
+            if stopped {
+                #expect(run.child.stop())
+                run.tally.noteStopReturned()
+            }
+            // The pipe is given up after the drain time, and the end is reported without that line.
+            let end = StreamedEnd(how: stopped ? .signaled(SIGTERM) : .exited(0), groupGone: true)
+            #expect(run.ends.first() == end, "stopped: \(stopped)")
+            #expect(run.tally.counts.pieces == 0, "stopped: \(stopped)")
+            // Now the reading thread goes on with the line it has. It is too late for it.
+            gate.open()
+            #expect(Self.waitUntil { passed.value == 1 }, "stopped: \(stopped)")
+            usleep(200_000)
+            #expect(run.tally.counts == Tally.Counts(), "stopped: \(stopped)")
+            #expect(run.ends.all == [end], "stopped: \(stopped)")
+        }
+    }
+
+    @Test func theEndIsNotReportedWhileAPieceIsBeingHandedOver() throws {
+        let bench = try Bench()
+        defer { bench.finish() }
+        let gate = Gate(), inside = Count()
+        let script = try bench.script("echo x")
+        // The receiver takes the child's one line and does not come back until the test lets it.
+        let run = try Self.counted(script, timing: Self.unhurried, inReceiver: {
+            inside.add()
+            gate.wait()
+        })
+        defer {
+            gate.open()
+            run.finish()
+        }
+        #expect(run.child.resume())
+        #expect(Self.waitUntil { inside.value == 1 })
+        // A resume is refused from the moment the child's end is known, and it waits for nothing. So once it
+        // is refused, the end would be reported at once if it did not wait for the receiver.
+        #expect(Self.waitUntil { !run.child.resume() })
+        usleep(300_000)
+        #expect(run.ends.all.isEmpty)
+        gate.open()
+        #expect(run.ends.first() == StreamedEnd(how: .exited(0), groupGone: true))
+        usleep(100_000)
+        #expect(run.tally.counts == Tally.Counts(pieces: 1, afterStop: 0, afterEnd: 0))
+        #expect(run.ends.all.count == 1)
+    }
+
+    @Test func aStopDoesNotReturnWhileAPieceIsBeingHandedOver() throws {
+        let bench = try Bench()
+        defer { bench.finish() }
+        let gate = Gate(), inside = Count()
+        let script = try bench.script("echo x\nexec /bin/sleep 30")
+        let run = try Self.counted(script, timing: Self.unhurried, inReceiver: {
+            inside.add()
+            gate.wait()
+        })
+        defer {
+            gate.open()
+            run.finish()
+        }
+        #expect(run.child.resume())
+        #expect(Self.waitUntil { inside.value == 1 })
+        // The stop is asked for on a thread of its own while the receiver still has the piece.
+        let stop = Pending { run.child.stop() }
+        // The child ends on the gentle signal and is collected. From then on the stop has its answer and
+        // waits for the receiver alone.
+        #expect(Self.waitUntil { Self.gone(run.child.pid) })
+        #expect(stop.answer(within: 0.5) == nil)
+        #expect(run.ends.all.isEmpty)
+        gate.open()
+        #expect(stop.answer() == true)
+        run.tally.noteStopReturned()
+        #expect(run.ends.first() == StreamedEnd(how: .signaled(SIGTERM), groupGone: true))
+        usleep(100_000)
+        #expect(run.tally.counts == Tally.Counts(pieces: 1, afterStop: 0, afterEnd: 0))
+        #expect(run.ends.all.count == 1)
+    }
+
+    @Test func aReceiverMayStopTheChildItself() throws {
+        let bench = try Bench()
+        defer { bench.finish() }
+        let box = ChildBox(), answers = Pieces()
+        let script = try bench.script("echo x\nexec /bin/sleep 30")
+        // The receiver stops the child from inside its own delivery, as code does that has read what it was
+        // reading for. That stop waits for no delivery, or it would wait for itself.
+        let run = try Self.counted(script, timing: Self.unhurried, inReceiver: {
+            guard let child = box.value else { return }
+            answers.add(Data([child.stop() ? 1 : 0]))
+        })
+        defer { run.finish() }
+        box.set(run.child)
+        #expect(run.child.resume())
+        #expect(run.ends.first(within: 2 * Self.limit) == StreamedEnd(how: .signaled(SIGTERM), groupGone: true))
+        #expect(answers.joined == Data([1]))
+        usleep(100_000)
+        #expect(run.tally.counts == Tally.Counts(pieces: 1, afterStop: 0, afterEnd: 0))
         #expect(run.ends.all.count == 1)
     }
 
@@ -936,7 +1253,10 @@ import Testing
         }.start()
         #expect(Self.waitUntil { run.signals.sent.contains(SIGTERM) })
         gate.open()
-        done.wait()
+        guard done.wait(timeout: .now() + 2 * Self.limit) == .success else {
+            Issue.record("the stop has not come back")
+            return
+        }
         #expect(answer.value == false)
         #expect(run.ends.first() == StreamedEnd(how: .lost, groupGone: false))
         #expect(run.signals.sent == [SIGCONT, SIGTERM])

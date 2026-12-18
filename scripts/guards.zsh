@@ -500,3 +500,15 @@ guard_login_no_clipboard() {
   print -r -- "$hit"
   return 1
 }
+
+# Nothing under Sources is a symbolic link. The guards above read the files under Sources and do not follow
+# links, so a file or a folder that is only linked in would be built without any of them reading it. The
+# search lists every link, whatever it points to and whether or not that is there; each one is printed.
+guard_sources_no_links() {
+  local hit rc
+  hit=$(find Sources -type l 2>&1); rc=$?
+  if (( rc )); then print -r -- "search failed (find exit $rc): $hit"; return 1; fi
+  [[ -z "$hit" ]] && return 0
+  print -r -- "$hit"
+  return 1
+}

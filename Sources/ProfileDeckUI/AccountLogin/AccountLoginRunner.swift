@@ -62,8 +62,16 @@ public enum AccountLoginRunner {
     public struct Failure: Error, Sendable, Equatable {
         public let step: Step
         public let ending: Ending
-        /// Whether anything stands under the record's name after the failed start. A record that this start
-        /// saved is removed again only when the tool is confirmed gone.
+        /// Whether anything stands under the record's name after the failed start. The place is looked at
+        /// once the start has failed and everything it does about that is done, and this says what was found
+        /// there then; it is never worked out from what the start believes it saved or removed. Something
+        /// that cannot be looked at counts as there.
+        ///
+        /// A record that this start saved is removed again only when the tool is confirmed gone. When the tool
+        /// could not be confirmed gone and its record had not been saved, saving it is tried a second time, so
+        /// that a later start can still find the tool. False together with `ending == .notConfirmed` therefore
+        /// means that a tool may still be there of which nothing on disk speaks: only the lock that is still
+        /// held keeps another login from starting beside it.
         public let recordRemains: Bool
 
         public init(step: Step, ending: Ending, recordRemains: Bool) {
@@ -96,8 +104,13 @@ public enum AccountLoginRunner {
     ///   On false the tool is killed as it is, having run nothing.
     /// - `output` gets what Codex says, piece by piece, from a thread of its own. What Codex says on its
     ///   second stream is read and thrown away. Claude Code is connected to nothing, so it delivers nothing.
-    /// - `ended` gets the tool's end, once, from a thread of its own, and only for a tool that was started.
-    ///   It may arrive before this function returns.
+    ///   Once the tool's end has arrived, and once a start has failed, nothing more is handed to `output`.
+    ///   The tool's end and a stop of the tool both wait for a piece that `output` is being handed at that
+    ///   moment, so `output` must not wait for either of them.
+    /// - `ended` gets the tool's end, once, from a background thread, and only for a tool that was started.
+    ///   It may arrive before this function returns, but it never runs on the thread that is inside this
+    ///   function: an end that came while the start was still being decided is handed on from a thread that
+    ///   is started for it.
     ///
     /// The call waits while a tool that may not run is being stopped, so it does not belong on the main
     /// thread.
@@ -186,9 +199,17 @@ public enum AccountLoginRunner {
         }
 
         // The tool exists and is paused. Its record is saved before it runs anything.
-        guard let record = AccountLoginLock.record(tool: ref.tool, pid: paused.pid, group: paused.group, deps),
-              AccountLoginLock.save(record, holding: held, deps)
-        else { return .failure(undone(.record, paused, gate, holding: held, deps)) }
+        let record = AccountLoginLock.record(tool: ref.tool, pid: paused.pid, group: paused.group, deps)
+        guard let record, AccountLoginLock.save(record, holding: held, deps) else {
+            return .failure(undone(.record, paused, gate, holding: held, deps, whenNotConfirmed: {
+                // The tool may still be there and nothing on disk speaks of it. The record is made, unless it
+                // already was, and saving it is tried once more.
+                guard let again = record
+                    ?? AccountLoginLock.record(tool: ref.tool, pid: paused.pid, group: paused.group, deps)
+                else { return }
+                _ = AccountLoginLock.save(again, holding: held, deps)
+            }))
+        }
         // The last moment at which the tool can still be kept from running.
         guard mayResume() else { return .failure(undone(.calledOff, paused, gate, holding: held, deps)) }
         guard paused.resume() else { return .failure(undone(.resume, paused, gate, holding: held, deps)) }
@@ -224,28 +245,43 @@ public enum AccountLoginRunner {
         .failure(Failure(step: step, ending: .nothingStarted, recordRemains: remains(deps)))
     }
 
-    /// Whether anything stands under the record's name. Something that cannot be looked at counts as there.
+    /// Whether anything stands under the record's name, found out by looking there now. Something that cannot
+    /// be looked at counts as there.
     private static func remains(_ deps: AccountLoginLock.Dependencies) -> Bool {
         AccountLoginLock.readRecord(deps) != .absent
     }
 
     /// Ends a tool that is still paused and takes back what this start saved. The record goes only when the
     /// tool is confirmed gone with its group; otherwise it stays, so that the tool can still be found.
+    /// `whenNotConfirmed` runs when the tool could not be confirmed gone, before the place of the record is
+    /// looked at: what the failure says of the record is what is there after it.
     private static func undone(_ step: Step, _ paused: Paused, _ gate: Gate,
-                               holding held: AccountLoginLock.Held, _ deps: AccountLoginLock.Dependencies) -> Failure {
+                               holding held: AccountLoginLock.Held, _ deps: AccountLoginLock.Dependencies,
+                               whenNotConfirmed: () -> Void = {}) -> Failure {
         gate.settle(started: false)
-        guard paused.stop() else { return Failure(step: step, ending: .notConfirmed, recordRemains: remains(deps)) }
+        guard paused.stop() else {
+            whenNotConfirmed()
+            return Failure(step: step, ending: .notConfirmed, recordRemains: remains(deps))
+        }
         _ = AccountLoginLock.removeRecord(holding: held, deps)
         return Failure(step: step, ending: .confirmedGone, recordRemains: remains(deps))
     }
 
-    /// Stands between the tool and the caller while a start is still being decided. Pieces pass unless the
-    /// start has failed. An end that comes early is kept until the start is decided: it is handed on for a
-    /// tool that was started, and dropped for one that was not.
+    /// Stands between the tool and the caller. Pieces pass unless the start has failed or the tool's end has
+    /// arrived: the end is remembered, and whatever comes after it is dropped. The stream that reads the tool
+    /// hands over nothing after its end by itself; the gate keeps to the same rule whatever stands in that
+    /// stream's place.
+    ///
+    /// An end that comes while the start is still being decided is kept: it is handed on for a tool that was
+    /// started, and dropped for one that was not. A kept end is handed on from a thread started for it, because
+    /// the thread that decides the start is still inside it and must not find itself in the caller's `ended`.
+    /// It is a thread of its own and not a shared queue, so the end does not wait behind other work.
     private final class Gate: @unchecked Sendable {   // every `var` is read and written only while holding `lock`
         private let lock = NSLock()
         private var started: Bool?
         private var early: StreamedEnd?
+        /// True from the moment the tool's end arrived, whether it was handed on, kept or dropped.
+        private var over = false
         private let output: @Sendable (Data) -> Void
         private let ended: @Sendable (StreamedEnd) -> Void
 
@@ -256,13 +292,19 @@ public enum AccountLoginRunner {
 
         func piece(_ data: Data) {
             lock.lock()
-            let pass = started != false
+            let pass = started != false && !over
             lock.unlock()
             if pass { output(data) }
         }
 
         func end(_ end: StreamedEnd) {
             lock.lock()
+            // Only the first end counts; there is one tool and it ends once.
+            guard !over else {
+                lock.unlock()
+                return
+            }
+            over = true
             guard let started else {
                 early = end
                 lock.unlock()
@@ -278,7 +320,9 @@ public enum AccountLoginRunner {
             let kept = early
             early = nil
             lock.unlock()
-            if decided, let kept { ended(kept) }
+            guard decided, let kept else { return }
+            let handOn = ended
+            Thread.detachNewThread { handOn(kept) }
         }
     }
 }

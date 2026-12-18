@@ -45,6 +45,9 @@ import Testing
         }
     }
 
+    /// A number for the thread that asks, which no other thread has while that thread lives.
+    static func thisThread() -> mach_port_t { pthread_mach_thread_np(pthread_self()) }
+
     /// The identity of a program file, read from the file as it is now.
     static func identity(of path: String) throws -> CLIIdentity {
         var st = stat()
@@ -105,6 +108,7 @@ import Testing
             var stops = true
             var early: StreamedEnd?
             var onResume: @Sendable () -> Void = {}
+            var onStop: @Sendable () -> Void = {}
         }
 
         /// Whether the start itself fails.
@@ -132,6 +136,11 @@ import Testing
             get { lock.withLock { set.onResume } }
             set { lock.withLock { set.onResume = newValue } }
         }
+        /// Runs when the tool is told to stop, before the stop answers.
+        var onStop: @Sendable () -> Void {
+            get { lock.withLock { set.onStop } }
+            set { lock.withLock { set.onStop = newValue } }
+        }
 
         var events: [String] { lock.withLock { noted } }
         func note(_ event: String) { lock.withLock { noted.append(event) } }
@@ -157,6 +166,7 @@ import Testing
                     },
                     stop: { [self] in
                         note("stop")
+                        onStop()
                         return stops
                     }))
             }
@@ -624,10 +634,11 @@ import Testing
     }
 
     @Test func afterAFailedStartTheRecordGoesOnlyWhenTheToolIsConfirmedGone() throws {
+        /// When the tool's start time can be read, which a record cannot be made without.
+        enum Makes { case always, notAtFirst, never }
         struct Case {
             let name: String
-            /// Whether a record can be made at all.
-            var record = true
+            var makes = Makes.always
             var may = true
             var resumes = true
             let stops: Bool
@@ -648,12 +659,22 @@ import Testing
             Case(name: "not resumed, not confirmed", resumes: false, stops: false,
                  expected: Runner.Failure(step: .resume, ending: .notConfirmed, recordRemains: true),
                  shown: .stopUnconfirmed, events: ["launch", "asked", "resume", "stop"]),
-            Case(name: "no record, gone", record: false, stops: true,
+            Case(name: "no record, gone", makes: .never, stops: true,
                  expected: Runner.Failure(step: .record, ending: .confirmedGone, recordRemains: false),
                  shown: .couldNotStart, events: ["launch", "stop"]),
-            Case(name: "no record, not confirmed", record: false, stops: false,
+            // The tool may still be there, so the record is tried a second time. It fails again: nothing is
+            // on disk, and the failure says so.
+            Case(name: "no record either time, not confirmed", makes: .never, stops: false,
                  expected: Runner.Failure(step: .record, ending: .notConfirmed, recordRemains: false),
                  shown: .stopUnconfirmed, events: ["launch", "stop"]),
+            // The second time it works: the tool that may still be there can be found by a later start.
+            Case(name: "no record at first, not confirmed", makes: .notAtFirst, stops: false,
+                 expected: Runner.Failure(step: .record, ending: .notConfirmed, recordRemains: true),
+                 shown: .stopUnconfirmed, events: ["launch", "stop"]),
+            // A tool that is confirmed gone needs no record, so there is no second time.
+            Case(name: "no record at first, gone", makes: .notAtFirst, stops: true,
+                 expected: Runner.Failure(step: .record, ending: .confirmedGone, recordRemains: false),
+                 shown: .couldNotStart, events: ["launch", "stop"]),
         ]
         for each in cases {
             let stage = try Stage()
@@ -662,8 +683,17 @@ import Testing
             fake.resumes = each.resumes
             fake.stops = each.stops
             fake.early = StreamedEnd(how: .signaled(SIGKILL), groupGone: true)
-            let unknown: @Sendable (pid_t) -> Lock.ProcessStart = { _ in .unknown }
-            let deps = stage.deps(processStart: each.record ? Fake.known : unknown)
+            // Each time a record is made, the tool's start time is asked for once.
+            let looks = Kept<Int>(0)
+            let makes = each.makes
+            let deps = stage.deps(processStart: { pid in
+                looks.change { $0 += 1 }
+                switch makes {
+                case .always: return Fake.known(pid)
+                case .notAtFirst: return looks.get() > 1 ? Fake.known(pid) : .unknown
+                case .never: return .unknown
+                }
+            })
             let may = each.may
             let run = try stage.begin(.codex, holding: try stage.take(), deps, mayResume: {
                 fake.note("asked")
@@ -672,6 +702,9 @@ import Testing
             #expect(run.failure == each.expected, "\(each.name)")
             #expect(run.failure?.shown == each.shown, "\(each.name)")
             #expect(fake.events == each.events, "\(each.name)")
+            // The record is made a second time only when it was not made the first time and the tool could
+            // not be confirmed gone.
+            #expect(looks.get() == (each.makes != .always && !each.stops ? 2 : 1), "\(each.name)")
             // What the failure says about the record is what is on disk.
             let state = Lock.readRecord(deps)
             let somethingThere = state != Lock.RecordState.absent
@@ -683,12 +716,136 @@ import Testing
                 }
                 #expect(record.pid == Fake.pid, "\(each.name)")
                 #expect(record.group == Fake.pid, "\(each.name)")
+                #expect(record.startTime == Fake.start, "\(each.name)")
+                #expect(record.tool == .codex, "\(each.name)")
             }
             // Nothing a failed start's tool says or ends with reaches the caller, then or later.
             fake.ended?(StreamedEnd(how: .signaled(SIGKILL), groupGone: true))
             if case .pieces(let deliver)? = fake.order?.output { deliver(Data("late".utf8)) }
+            usleep(50_000)
             #expect(run.ends.get().isEmpty, "\(each.name)")
             #expect(run.pieces.get().isEmpty, "\(each.name)")
+        }
+    }
+
+    @Test func aRecordThatCouldNotBeSavedIsSavedOnceMoreWhenTheToolCannotBeConfirmedGone() throws {
+        struct Case {
+            let name: String
+            /// Whether the data folder takes new files again by the time the tool has been told to stop.
+            let opens: Bool
+            let stops: Bool
+            let expected: Runner.Failure
+            let shown: AccountLoginFailure?
+        }
+        let cases = [
+            // Saving fails both times: nothing is on disk, and the failure says so. Only the lock that the
+            // caller still holds keeps another login from starting beside a tool that may still be there.
+            Case(name: "saving fails both times", opens: false, stops: false,
+                 expected: Runner.Failure(step: .record, ending: .notConfirmed, recordRemains: false),
+                 shown: .stopUnconfirmed),
+            Case(name: "saving fails once and then works", opens: true, stops: false,
+                 expected: Runner.Failure(step: .record, ending: .notConfirmed, recordRemains: true),
+                 shown: .stopUnconfirmed),
+            // Saving would work by now, but a tool that is confirmed gone gets no record.
+            Case(name: "saving would work again and the tool is gone", opens: true, stops: true,
+                 expected: Runner.Failure(step: .record, ending: .confirmedGone, recordRemains: false),
+                 shown: .couldNotStart),
+        ]
+        for each in cases {
+            let stage = try Stage()
+            defer { stage.finish() }
+            let fake = Fake()
+            fake.stops = each.stops
+            let deps = stage.deps(processStart: Fake.known)
+            let held = try stage.take()
+            // Nothing new can be made in the data folder, so the record cannot be saved.
+            #expect(chmod(stage.data.path, 0o500) == 0, "\(each.name)")
+            let folder = stage.data.path
+            let opens = each.opens
+            let atTheStop = Kept<[Lock.RecordState]>([])
+            fake.onStop = {
+                atTheStop.change { $0.append(Lock.readRecord(deps)) }
+                if opens { _ = chmod(folder, 0o700) }
+            }
+            let asked = Kept<Int>(0)
+            let run = try stage.begin(.codex, holding: held, deps, mayResume: {
+                asked.change { $0 += 1 }
+                return true
+            }, launch: fake.launch)
+            #expect(run.failure == each.expected, "\(each.name)")
+            #expect(run.failure?.shown == each.shown, "\(each.name)")
+            // The tool was stopped once, never let run, and nobody was asked whether it may.
+            #expect(fake.events == ["launch", "stop"], "\(each.name)")
+            #expect(asked.get() == 0, "\(each.name)")
+            // Nothing was on disk when the tool was told to stop: the first save had failed.
+            #expect(atTheStop.get() == [.absent], "\(each.name)")
+            let state = Lock.readRecord(deps)
+            if each.expected.recordRemains {
+                #expect(Self.recorded(state)?.pid == Fake.pid, "\(each.name)")
+                #expect(Self.recorded(state)?.group == Fake.pid, "\(each.name)")
+                #expect(Self.recorded(state)?.startTime == Fake.start, "\(each.name)")
+                #expect(Self.recorded(state)?.tool == .codex, "\(each.name)")
+            } else {
+                #expect(state == .absent, "\(each.name)")
+            }
+            // No half-made file is left beside the record's place.
+            let left = try FileManager.default.contentsOfDirectory(atPath: folder)
+            #expect(left.filter { $0.contains("pd-tmp") }.isEmpty, "\(each.name)")
+            #expect(run.ends.get().isEmpty, "\(each.name)")
+            #expect(run.pieces.get().isEmpty, "\(each.name)")
+        }
+    }
+
+    @Test func whatAFailedStartSaysOfTheRecordIsWhatIsOnDiskAfterIt() throws {
+        // A record that this start saved is gone by the time the tool could not be confirmed gone. The start
+        // has every reason to think its record is still there, and says what is there: nothing.
+        do {
+            let stage = try Stage()
+            defer { stage.finish() }
+            let fake = Fake()
+            fake.stops = false
+            let deps = stage.deps(processStart: Fake.known)
+            let place = stage.data.appendingPathComponent("login-attempt.json").path
+            let atTheStop = Kept<[Bool]>([])
+            fake.onStop = {
+                atTheStop.change { $0.append(Self.recorded(Lock.readRecord(deps))?.pid == Fake.pid) }
+                _ = unlink(place)
+            }
+            let run = try stage.begin(.codex, holding: try stage.take(), deps, mayResume: { false },
+                                      launch: fake.launch)
+            #expect(run.failure == Runner.Failure(step: .calledOff, ending: .notConfirmed, recordRemains: false))
+            #expect(run.failure?.shown == .stopUnconfirmed)
+            #expect(atTheStop.get() == [true])
+            #expect(Lock.readRecord(deps) == .absent)
+        }
+        // A record that cannot be taken away stays, though the tool is confirmed gone, and the start says so.
+        do {
+            let stage = try Stage()
+            defer { stage.finish() }
+            let fake = Fake()
+            let deps = stage.deps(processStart: Fake.known)
+            let folder = stage.data.path
+            fake.onStop = { _ = chmod(folder, 0o500) }
+            let run = try stage.begin(.codex, holding: try stage.take(), deps, mayResume: { false },
+                                      launch: fake.launch)
+            #expect(run.failure == Runner.Failure(step: .calledOff, ending: .confirmedGone, recordRemains: true))
+            #expect(run.failure?.shown == nil)
+            #expect(Self.recorded(Lock.readRecord(deps))?.pid == Fake.pid)
+        }
+        // No record can be made, either time, and something that is no record turns up under the record's
+        // name while the tool is being stopped. The start saved nothing, and says what is there: something.
+        do {
+            let stage = try Stage()
+            defer { stage.finish() }
+            let fake = Fake()
+            fake.stops = false
+            let deps = stage.deps(processStart: { _ in .unknown })
+            let place = stage.data.appendingPathComponent("login-attempt.json")
+            fake.onStop = { _ = try? Data("not a record".utf8).write(to: place) }
+            let run = try stage.begin(.codex, holding: try stage.take(), deps, launch: fake.launch)
+            #expect(run.failure == Runner.Failure(step: .record, ending: .notConfirmed, recordRemains: true))
+            #expect(run.failure?.shown == .stopUnconfirmed)
+            #expect(Lock.readRecord(deps) == .unreadable)
         }
     }
 
@@ -1006,9 +1163,131 @@ import Testing
             ended: { end in ends.change { $0.append(end) } },
             launch: fake.launch)
         #expect((try? result.get()) != nil)
-        // It was held back while the start could still fail, and handed on when the tool was let run.
+        // It was held back while the start could still fail, and handed on when the tool was let run. It
+        // comes from a thread of its own, so it is waited for.
         #expect(endsAtTheQuestion.get() == [0])
+        #expect(Self.waitUntil { !ends.get().isEmpty })
+        usleep(100_000)
         #expect(ends.get() == [early])
+    }
+
+    @Test func anEndKeptWhileTheStartIsDecidedNeverRunsOnTheThreadThatStarts() throws {
+        /// Where the early end comes from.
+        enum From: CaseIterable {
+            /// The start of the tool reports it, on the thread that is starting.
+            case theLaunch
+            /// Another thread reports it while the caller is asked whether the tool may run.
+            case anotherThread
+            /// Letting the tool run reports it, on the thread that is starting.
+            case theResume
+        }
+        let early = StreamedEnd(how: .exited(3), groupGone: true)
+        // Often enough that an end which only sometimes ran on the starting thread would show.
+        for round in 0..<8 {
+            for from in From.allCases {
+                let stage = try Stage()
+                defer { stage.finish() }
+                let fake = Fake()
+                if from == .theLaunch { fake.early = early }
+                if from == .theResume { fake.onResume = { fake.ended?(early) } }
+                let deps = stage.deps(processStart: Fake.known)
+                let starter = Self.thisThread()
+                /// The thread each end that the caller was handed ran on.
+                let handed = Kept<[mach_port_t]>([])
+                let ends = Kept<[StreamedEnd]>([])
+                let endsAtTheQuestion = Kept<[Int]>([])
+                let result = Runner.start(
+                    try stage.ref(.codex), cli: try Self.identity(of: Self.shell), relay: nil, attemptFolder: nil,
+                    holding: try stage.take(), lock: deps, env: stage.env, parent: stage.parent,
+                    mayResume: {
+                        if from == .anotherThread {
+                            let told = DispatchSemaphore(value: 0)
+                            Thread.detachNewThread {
+                                fake.ended?(early)
+                                told.signal()
+                            }
+                            if told.wait(timeout: .now() + Self.limit) == .timedOut {
+                                Issue.record("an end kept while the start is decided: reporting the end did not return")
+                            }
+                        }
+                        endsAtTheQuestion.change { $0.append(ends.get().count) }
+                        return true
+                    },
+                    output: { _ in },
+                    ended: { end in
+                        let here = Self.thisThread()
+                        handed.change { $0.append(here) }
+                        ends.change { $0.append(end) }
+                    },
+                    launch: fake.launch)
+                #expect((try? result.get()) != nil, "round \(round), \(from)")
+                // The end was held back while the start could still fail.
+                #expect(endsAtTheQuestion.get() == [0], "round \(round), \(from)")
+                #expect(Self.waitUntil { !ends.get().isEmpty }, "round \(round), \(from)")
+                // A second handing-on would come within this time.
+                usleep(30_000)
+                #expect(ends.get() == [early], "round \(round), \(from)")
+                #expect(handed.get().count == 1, "round \(round), \(from)")
+                #expect(!handed.get().contains(starter), "round \(round), \(from)")
+            }
+        }
+    }
+
+    @Test func nothingTheToolSaysAfterItsEndReachesTheCaller() throws {
+        let stage = try Stage()
+        defer { stage.finish() }
+        let fake = Fake()
+        let deps = stage.deps(processStart: Fake.known)
+        let run = try stage.begin(.codex, holding: try stage.take(), deps, launch: fake.launch)
+        #expect(run.started != nil)
+        guard case .pieces(let deliver)? = fake.order?.output else {
+            Issue.record("Codex's output is not read")
+            return
+        }
+        deliver(Data("before".utf8))
+        #expect(run.pieces.get() == [Data("before".utf8)])
+        let end = StreamedEnd(how: .exited(0), groupGone: true)
+        fake.ended?(end)
+        #expect(run.ends.get() == [end])
+        // Whatever stands in the stream's place hands over more: none of it is passed on.
+        deliver(Data("late".utf8))
+        deliver(Data())
+        let told = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            deliver(Data("late, from another thread".utf8))
+            told.signal()
+        }
+        #expect(told.wait(timeout: .now() + Self.limit) == .success)
+        #expect(run.pieces.get() == [Data("before".utf8)])
+        // The tool ends once. A second end is not passed on either, and opens nothing again.
+        fake.ended?(StreamedEnd(how: .signaled(SIGKILL), groupGone: false))
+        deliver(Data("later still".utf8))
+        usleep(50_000)
+        #expect(run.ends.get() == [end])
+        #expect(run.pieces.get() == [Data("before".utf8)])
+    }
+
+    @Test func nothingTheToolSaysAfterAnEndThatWasKeptReachesTheCaller() throws {
+        let stage = try Stage()
+        defer { stage.finish() }
+        let fake = Fake()
+        let early = StreamedEnd(how: .exited(3), groupGone: true)
+        fake.early = early
+        // A piece that comes while the start is still being decided, after the end that is being kept.
+        fake.onResume = {
+            if case .pieces(let deliver)? = fake.order?.output { deliver(Data("while starting".utf8)) }
+        }
+        let deps = stage.deps(processStart: Fake.known)
+        let run = try stage.begin(.codex, holding: try stage.take(), deps, launch: fake.launch)
+        #expect(run.started != nil)
+        #expect(fake.events == ["launch", "resume"])
+        // And one that comes once the start is decided, whether or not the kept end has been handed on yet.
+        if case .pieces(let deliver)? = fake.order?.output { deliver(Data("after the start".utf8)) }
+        #expect(run.firstEnd() == early)
+        if case .pieces(let deliver)? = fake.order?.output { deliver(Data("after the end".utf8)) }
+        usleep(50_000)
+        #expect(run.ends.get() == [early])
+        #expect(run.pieces.get().isEmpty)
     }
 
     @Test func whatAStartedToolSaysAndItsEndReachTheCaller() throws {

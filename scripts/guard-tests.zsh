@@ -617,7 +617,43 @@ failing $g grep 2 $folder "$copy"
 missing $g Sources
 clean $g
 
-for g in guard_login_argument guard_launcher_quoting guard_login_no_logging guard_login_lock_name guard_login_browser_name guard_login_stream_call guard_login_no_clipboard; do
+g=guard_sources_no_links
+clean $g
+# One link at a time is made in the copy; the guard must fail and name it. The link is then taken away.
+ln -s AccountLoginPrompt.swift "$root/Sources/DeckPresenter/Linked.swift" || bad+=("could not make a link to a file")
+within $g "a link to a file beside it" "Sources/DeckPresenter/Linked.swift" .
+rm -f -- "$root/Sources/DeckPresenter/Linked.swift"
+ln -s ../ProfileKit "$root/Sources/DeckPresenter/Kit" || bad+=("could not make a link to a folder")
+within $g "a link to a folder" "Sources/DeckPresenter/Kit" .
+rm -f -- "$root/Sources/DeckPresenter/Kit"
+ln -s /nowhere/at/all.swift "$root/Sources/ProfileDeckUI/AccountLogin/Gone.swift" || bad+=("could not make a link to nothing")
+within $g "a link to nothing, in the login's folder" "Sources/ProfileDeckUI/AccountLogin/Gone.swift" .
+rm -f -- "$root/Sources/ProfileDeckUI/AccountLogin/Gone.swift"
+ln -s "$root/Sources/OrneticLinkRelay/main.swift" "$root/Sources/OrneticLinkRelay/again.swift" || bad+=("could not make a link by a whole path")
+within $g "a link by a whole path, in the relay program" "Sources/OrneticLinkRelay/again.swift" .
+rm -f -- "$root/Sources/OrneticLinkRelay/again.swift"
+ln -s ../scripts "$root/Sources/Outside" || bad+=("could not make a link out of Sources")
+within $g "a link right under Sources that leads out of it" "Sources/Outside" .
+rm -f -- "$root/Sources/Outside"
+mkdir -p "$root/Sources/ProfileKit/Deep/Deeper" && ln -s ../../Core/Subprocess.swift "$root/Sources/ProfileKit/Deep/Deeper/.hidden.swift" \
+  || bad+=("could not make a hidden link in new folders")
+within $g "a hidden link in new folders" "Sources/ProfileKit/Deep/Deeper/.hidden.swift" .
+rm -rf -- "$root/Sources/ProfileKit/Deep"
+# With two links there, each of them is named.
+ln -s AccountLoginPrompt.swift "$root/Sources/DeckPresenter/First.swift" && ln -s ../ProfileKit "$root/Sources/ProfileDeck/Second" \
+  || bad+=("could not make two links")
+within $g "the first of two links" "Sources/DeckPresenter/First.swift" .
+within $g "the second of two links" "Sources/ProfileDeck/Second" .
+rm -f -- "$root/Sources/DeckPresenter/First.swift" "$root/Sources/ProfileDeck/Second"
+harmless $g "new plain files, one of them named like a link and telling how to make one" \
+  Sources/DeckPresenter/Linked.swift '// ln -s AccountLoginPrompt.swift Linked.swift would make a link; this file is none.' \
+  Sources/ProfileKit/Deep/Plain.swift '// A plain file in a new folder.'
+rm -rf -- "$root/Sources/ProfileKit/Deep"
+failing $g find 1
+missing $g Sources
+clean $g
+
+for g in guard_login_argument guard_launcher_quoting guard_login_no_logging guard_login_lock_name guard_login_browser_name guard_login_stream_call guard_login_no_clipboard guard_sources_no_links; do
   print -r -- "$g: passes when clean, caught ${caught[$g]:-0} seeded cases, passed ${passed[$g]:-0} harmless ones"
 done
 if (( ${#bad} )); then print -rl -- "${bad[@]}"; exit 1; fi

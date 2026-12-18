@@ -10,6 +10,8 @@ import Darwin
 let limit: UInt64 = 5_000_000_000
 /// The longest link that is sent, in bytes.
 let longest = 4096
+/// The longest socket path that is connected to, in bytes. Ornetic never makes a longer one.
+let longestPath = 100
 
 /// Nanoseconds on a clock that only moves forward and keeps moving while the Mac sleeps.
 func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC) }
@@ -54,8 +56,9 @@ func connected(to path: UnsafePointer<CChar>, by deadline: UInt64) -> Int32? {
     var address = sockaddr_un()
     let room = MemoryLayout.size(ofValue: address.sun_path)
     let length = strlen(path)
-    // A path that is not whole, or that does not fit with its closing zero, names no socket.
-    guard length >= 1, length < room, path[0] == CChar(UInt8(ascii: "/")) else { return nil }
+    // A path that is not whole, that is longer than any path Ornetic makes, or that does not fit with its
+    // closing zero, names no socket.
+    guard length >= 1, length <= longestPath, length < room, path[0] == CChar(UInt8(ascii: "/")) else { return nil }
     address.sun_family = sa_family_t(AF_UNIX)
     address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
     withUnsafeMutableBytes(of: &address.sun_path) { $0.copyMemory(from: UnsafeRawBufferPointer(start: path, count: length)) }

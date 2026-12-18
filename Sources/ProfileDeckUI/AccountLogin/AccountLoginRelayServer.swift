@@ -22,8 +22,11 @@ public struct AccountLoginRelay: Sendable {
     public var folder: URL
     /// Tells the relay which tool Ornetic started. Only the first call counts.
     public var tool: @Sendable (AccountLoginRelayServer.Tool) -> Void
-    /// The second check, immediately before the browser window is shown. It waits, for a moment as a rule and
-    /// for about two seconds at most; see the server. It does not belong on the main thread.
+    /// The second check, immediately before the browser window is shown: whether the attempt is still the
+    /// current one, the tool is still the process that was started, and the tool itself still holds the port
+    /// of the accepted link; and, after the waiting that takes, whether the attempt is still the current one.
+    /// It waits, for a moment as a rule and for about two seconds at most; see the server. It does not belong
+    /// on the main thread.
     public var confirm: @Sendable () -> Bool
     /// Ends the relay. Nothing is delivered afterwards.
     public var close: @Sendable () -> Void
@@ -51,8 +54,13 @@ public struct AccountLoginRelay: Sendable {
 /// Its message is read whole, and while the sender is still connected these are checked in this order: the
 /// attempt is still waiting; the sender is this user running the helper; the sender's parent is the tool
 /// Ornetic started and the sender is in the tool's group; the link is one the policy accepts; the port the link
-/// names is listened on by the tool's group and by nothing else; the sender is still the same process. Only
-/// then is the sender answered and the link handed on. Whatever cannot be found out counts as a refusal.
+/// names is listened on by the tool itself, on 127.0.0.1 only, and by nothing outside the tool's group; the
+/// sender is still the same process. Only then is the sender answered and the link handed on. Whatever cannot
+/// be found out counts as a refusal.
+///
+/// The tool itself has to hold the port, and not only some process of its group: a program that the tool was
+/// made to start could listen on a port of its own, turn into the helper, and pass on a link that names that
+/// port.
 ///
 /// The link is kept nowhere: it goes from the socket to the one who opened the relay, and what is refused is
 /// dropped. After a link was accepted the relay remembers its port and nothing else of it.
@@ -288,9 +296,18 @@ public final class AccountLoginRelayServer: Sendable {
     /// reading time, and is refused when it never comes. Only the first call counts. Returns at once.
     public func tool(_ tool: Tool) { core.tell(tool) }
 
-    /// The second check, immediately before the browser window is shown: the attempt is still the current
-    /// one, the tool is the same live process, and the port of the accepted link is still listened on by the
-    /// tool's group and by nothing else. False without an accepted link, and after `close`.
+    /// The second check, immediately before the browser window is shown. True only when each of these holds,
+    /// asked in this order:
+    ///
+    /// 1. A link was accepted and the relay is not closed.
+    /// 2. `current` says that the attempt is still the current one.
+    /// 3. The tool is still the process that was started: the process table has the same start time for it.
+    /// 4. The port of the accepted link is listened on by the tool itself, on 127.0.0.1 only, and by nothing
+    ///    outside the tool's group.
+    /// 5. Nothing answers on that port at the other loopback address.
+    /// 6. The relay is still not closed.
+    /// 7. `current` still says that the attempt is the current one. This is asked last, after all the
+    ///    waiting, so that an attempt that was given up meanwhile is not confirmed.
     ///
     /// It waits: for a look through the process table, which is taken again for up to `Timing.listenerRetry`
     /// while the port is not listened on as it must be, and then for the look at the other loopback address,
@@ -565,12 +582,14 @@ public final class AccountLoginRelayServer: Sendable {
         return nil
     }
 
-    /// Whether what the table shows for a port fits a tool: there is a listener, and every listener is an
-    /// IPv4 socket bound to 127.0.0.1 and held by a process of the tool's group. A table that could not be
-    /// read fits nothing.
-    static func fits(_ found: [Listener]?, group: pid_t) -> Bool {
-        guard let found, group > 0, !found.isEmpty else { return false }
-        return found.allSatisfy { $0.ipv4 && $0.address == [127, 0, 0, 1] && $0.group == group }
+    /// Whether what the table shows for a port fits a tool: the tool's own process holds a listener, and every
+    /// listener is an IPv4 socket bound to 127.0.0.1 and held by a process of the tool's group. A listener
+    /// that only other processes of the group hold does not fit: the tool waits for the browser on a port it
+    /// holds itself, and a port that something it started holds alone is not the tool's. A table that could
+    /// not be read fits nothing.
+    static func fits(_ found: [Listener]?, tool: Tool) -> Bool {
+        guard let found, tool.pid > 0, tool.group > 0, found.contains(where: { $0.pid == tool.pid }) else { return false }
+        return found.allSatisfy { $0.ipv4 && $0.address == [127, 0, 0, 1] && $0.group == tool.group }
     }
 
     /// Tries to connect to a port on the IPv6 loopback address, within so many seconds. Nothing is sent, and
@@ -696,6 +715,7 @@ public final class AccountLoginRelayServer: Sendable {
             lock.unlock()
         }
 
+        /// The second check. Its questions are asked in the order the relay's `confirm` lists them.
         func confirm() -> Bool {
             lock.lock()
             let kept = closed ? nil : accepted
@@ -703,7 +723,10 @@ public final class AccountLoginRelayServer: Sendable {
             guard let kept, current(), deps.processStart(kept.tool.pid) == .at(kept.tool.started) else { return false }
             let lookUntil = AccountLoginRelayServer.now() + AccountLoginRelayServer.nanoseconds(deps.timing.listenerRetry)
             guard listened(on: kept.port, by: kept.tool, lookingUntil: lookUntil) else { return false }
-            return isOpen()
+            guard isOpen() else { return false }
+            // The looks above may have taken a while. Whether the attempt is still the current one is asked
+            // once more, as the very last thing, so that nothing is confirmed for an attempt given up meanwhile.
+            return current()
         }
 
         private func isOpen() -> Bool {
@@ -843,7 +866,7 @@ public final class AccountLoginRelayServer: Sendable {
             else { return unconfirmed }
             // The link is one the policy accepts. This alone says that the link itself is unknown.
             guard let link = deps.policy.accept(bytes) else { return .refused(AccountLoginLinkPolicy.refusal) }
-            // The port the link names is listened on by the tool's group and by nothing else.
+            // The port the link names is listened on by the tool itself and by nothing outside its group.
             let start = AccountLoginRelayServer.now()
             let lookUntil = min(start + AccountLoginRelayServer.nanoseconds(deps.timing.listenerRetry), deadline)
             guard listened(on: link.port, by: tool, lookingUntil: lookUntil, deadline: deadline) else { return unconfirmed }
@@ -854,13 +877,13 @@ public final class AccountLoginRelayServer: Sendable {
         }
 
         /// Whether the port is listened on as it must be. It is only when one look through the table finds
-        /// the tool's group listening and nothing else. Until `end` a look that finds anything else is taken
-        /// again after a pause: the tool may not listen yet, and a child that the tool is starting holds the
-        /// tool's listening socket for an instant, outside the group when it gets a group of its own. What
-        /// still does not fit at `end` is refused. The look at the other loopback address follows once, with
-        /// what is left until `deadline` and no more than its own limit.
+        /// the tool itself listening, and beside it nothing but processes of its group. Until `end` a look
+        /// that finds anything else is taken again after a pause: the tool may not listen yet, and a child
+        /// that the tool is starting holds the tool's listening socket for an instant, outside the group when
+        /// it gets a group of its own. What still does not fit at `end` is refused. The look at the other
+        /// loopback address follows once, with what is left until `deadline` and no more than its own limit.
         private func listened(on port: Int, by tool: Tool, lookingUntil end: UInt64, deadline: UInt64 = .max) -> Bool {
-            while !AccountLoginRelayServer.fits(deps.listeners(port), group: tool.group) {
+            while !AccountLoginRelayServer.fits(deps.listeners(port), tool: tool) {
                 guard paused(until: end) else { return false }
             }
             let moment = AccountLoginRelayServer.now()

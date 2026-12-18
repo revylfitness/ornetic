@@ -240,6 +240,7 @@ public enum StreamedOutput: Sendable {
     /// The null device: whatever the child sends there is dropped by the system.
     case nullDevice
     /// A pipe. Each piece read from it is handed over as its own `Data`, in order, from a background thread.
+    /// None is handed over once the child's end was reported or a stop of the child has returned.
     case pieces(@Sendable (Data) -> Void)
     /// A pipe that is read, so the child never blocks on it, and whose bytes are dropped unseen.
     case discarded
@@ -306,7 +307,7 @@ public struct StreamedEnd: Sendable, Equatable {
     public var confirmed: Bool { how != .lost && groupGone }
 }
 
-/// The two places a test may step in: the call that signals a group, and two points of the wait.
+/// The places a test may step in: the call that signals a group, two points of the wait, and one of the reading.
 struct StreamSeams: Sendable {
     /// Sends one signal to one group and gives the system's answer. Signal 0 only asks whether a member that
     /// can be signalled is there.
@@ -315,6 +316,9 @@ struct StreamSeams: Sendable {
     var beforeWaiting: (@Sendable () -> Void)? = nil
     /// Runs on the waiting thread after the cleanup, just before the child is collected.
     var beforeCollecting: (@Sendable () -> Void)? = nil
+    /// Runs on a reading thread that has read a piece for a receiver, before it looks whether the piece may
+    /// still be handed over.
+    var beforeHanding: (@Sendable () -> Void)? = nil
 }
 
 /// A child started by `Subprocess.stream`. It is paused until `resume()`, and `stop()` ends its whole group.
@@ -342,6 +346,11 @@ public final class StreamedChild: @unchecked Sendable {   // every `var` is read
     private var readersLeft: Int
     private var drainUntil: TimeInterval?
     private var end: StreamedEnd?
+    /// True once no piece may be handed to a receiver any more: from just before the end is reported, and from
+    /// just before a `stop()` returns. What is read after that is dropped.
+    private var cut = false
+    /// The reading threads that are inside a receiver right now, each with one piece.
+    private var handing: [pthread_t] = []
 
     /// What the system says of a child that has ended: it exited, a signal killed it, or it left a core file.
     private static let endings: Set<Int32> = [CLD_EXITED, CLD_KILLED, CLD_DUMPED]
@@ -381,17 +390,23 @@ public final class StreamedChild: @unchecked Sendable {   // every `var` is read
     /// collecting, and the check that the group is gone. A child that was never resumed cannot act on a gentle
     /// signal, so it gets the hard one at once. True only when the child was collected here and its group was
     /// seen empty. Safe to call again and after the child ended by itself: the answer is then the same.
+    ///
+    /// Whatever it answers, no piece of the child's output is handed over once it has returned: what is read
+    /// later is dropped, and a piece that a receiver is being handed at that moment is waited for. A receiver
+    /// may call it from inside its own delivery; that one call waits for no delivery, its own included.
     public func stop() -> Bool {
         state.lock()
         defer { state.unlock() }
-        if let end { return end.confirmed }
-        stopAsked = true
-        if resumed {
-            gentleLocked()
-            waitLocked(until: (gentleAt ?? Self.now()) + timing.grace) { end != nil }
+        if end == nil {
+            stopAsked = true
+            if resumed {
+                gentleLocked()
+                waitLocked(until: (gentleAt ?? Self.now()) + timing.grace) { end != nil }
+            }
+            if end == nil { hardLocked() }
+            waitLocked(until: Self.now() + 2 * timing.confirm + timing.drain + Self.stopSlack) { end != nil }
         }
-        if end == nil { hardLocked() }
-        waitLocked(until: Self.now() + 2 * timing.confirm + timing.drain + Self.stopSlack) { end != nil }
+        cutLocked()
         return end?.confirmed ?? false
     }
 
@@ -493,19 +508,33 @@ public final class StreamedChild: @unchecked Sendable {   // every `var` is read
         finish(StreamedEnd(how: .lost, groupGone: false))
     }
 
+    /// Reports the end. Pieces are cut off first, so the end is the last thing a caller hears of the child.
     private func finish(_ result: StreamedEnd) {
         state.lock()
         maySignal = false
         end = result
         state.broadcast()
+        cutLocked()
         state.unlock()
         ended(result)
+    }
+
+    /// Cuts the pieces off: none is handed over from here on, and one that a receiver is being handed right
+    /// now is waited for. Needs `state` held, and lets go of it only while it waits. A thread that is itself
+    /// inside a receiver, because that receiver stops the child, does not wait: it would wait for itself.
+    private func cutLocked() {
+        cut = true
+        let caller = pthread_self()
+        guard !handing.contains(where: { pthread_equal($0, caller) != 0 }) else { return }
+        while !handing.isEmpty { state.wait() }
     }
 
     // MARK: The reading threads
 
     /// Reads one pipe to its end, or until the drain time is over, one piece at a time, then closes it.
-    /// Each piece goes to this pipe's own receiver and to nothing else; without a receiver it is dropped.
+    /// Each piece goes to this pipe's own receiver and to nothing else; without a receiver it is dropped,
+    /// and so is every piece read after the pieces were cut off. The pipe is read on all the same, so the
+    /// child never waits for room in it.
     fileprivate func readPieces(from pipeEnd: Int32, _ deliver: (@Sendable (Data) -> Void)?) {
         defer {
             _ = close(pipeEnd)
@@ -538,11 +567,35 @@ public final class StreamedChild: @unchecked Sendable {   // every `var` is read
                 return (count, errno)
             }
             if count > 0 {
-                deliver?(Data(buffer[0..<count]))
+                if let deliver {
+                    seams.beforeHanding?()
+                    hand(Data(buffer[0..<count]), to: deliver)
+                }
             } else if count == 0 || (failure != EINTR && failure != EAGAIN) {
                 return
             }
         }
+    }
+
+    /// Hands one piece to its receiver, unless the pieces were cut off. Whether they were is looked at while
+    /// holding `state`, immediately before the receiver is called, and in the same hold this thread is noted
+    /// as being inside a receiver: whoever cuts the pieces off either sees that and waits for the receiver to
+    /// return, or has cut them off already and the piece is dropped. The receiver itself runs without `state`
+    /// held, so it may call back into the child.
+    private func hand(_ piece: Data, to deliver: @Sendable (Data) -> Void) {
+        let reader = pthread_self()
+        state.lock()
+        if cut {
+            state.unlock()
+            return
+        }
+        handing.append(reader)
+        state.unlock()
+        deliver(piece)
+        state.lock()
+        handing.removeAll { pthread_equal($0, reader) != 0 }
+        state.broadcast()
+        state.unlock()
     }
 
     // MARK: Signals. All of these need `state` held.
@@ -600,6 +653,11 @@ public extension Subprocess {
     ///
     /// `ended` is called once, from a background thread, after the child's group was cleaned up, the pipes were
     /// read to their end (for at most the drain time) and the child was collected. Nothing here waits for that.
+    ///
+    /// Once `ended` has been called, or the child's `stop()` has returned, no piece is delivered: what is read
+    /// after that is dropped. Both wait for a piece that is being delivered at that very moment, so a receiver
+    /// of pieces must not wait for the end, nor for a thread that is stopping the child. It may stop the child
+    /// itself.
     static func stream(
         _ executable: String,
         _ arguments: [String],
