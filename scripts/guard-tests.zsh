@@ -520,7 +520,41 @@ harmless $g "strings that hold braces, slashes and quotes" \
   $prompt '        _ = seededShapes(code.shown())'
 clean $g
 
-for g in guard_login_argument guard_launcher_quoting guard_login_no_logging; do
+g=guard_login_lock_name
+own=Sources/ProfileKit/Plans/AccountLoginLock.swift
+clean $g
+seeded $g "the lock's name in another file" $other 'let name = "login.lock"'
+seeded $g "the lock's name in a comment in another file" Sources/ProfileKit/Plans/AppLock.swift '// The login keeps login.lock beside this one.'
+seeded $g "the lock's name in a file of another part of the app" Sources/DeckPresenter/Seeded.swift 'let name = "login.lock"'
+seeded $g "the lock's name in a file of the same name in another folder" Sources/ProfileKit/CLI/AccountLoginLock.swift 'let name = "login.lock"'
+seeded $g "a line elsewhere that also names the lock's own file" $other "// $own: login.lock"
+seeded $g "the lock's name in a file whose longer name starts like its own file's" ${own}.orig 'let name = "login.lock"'
+harmless $g "the lock's name once more in its own file" $own '// login.lock, once more.'
+harmless $g "names that only look like the lock's" $other 'let names = ["login-lock", "loginXlock", "login.loc"]'
+failing $g grep 1
+failing $g grep 2
+failing $g grep 2 $other 'let name = "login.lock"'
+missing $g Sources
+clean $g
+
+g=guard_login_browser_name
+own=Sources/ProfileKit/CLI/AccountLoginEnvironment.swift
+clean $g
+seeded $g "the variable set where Claude Code is run" Sources/ProfileKit/CLI/ClaudeCLI.swift 'let more = ["BROWSER": "/usr/bin/true"]'
+seeded $g "the variable in a comment in another file" $other '// The child gets "BROWSER" from here.'
+seeded $g "the variable in a file of another part of the app" Sources/ProfileDeckUI/Seeded.swift 'let name = "BROWSER"'
+seeded $g "the variable in a file of the same name in another folder" Sources/ProfileKit/Plans/AccountLoginEnvironment.swift 'let name = "BROWSER"'
+seeded $g "a line elsewhere that also names the variable's own file" $other "// $own: \"BROWSER\""
+seeded $g "the variable in a file whose longer name starts like its own file's" ${own}.orig 'let name = "BROWSER"'
+harmless $g "the variable once more in its own file" $own '// "BROWSER", once more.'
+harmless $g "the word without its quotes, and longer names that hold it" $other '// BROWSER is one thing; "BROWSER_PATH" and "MY_BROWSER" are others.'
+failing $g grep 1
+failing $g grep 2
+failing $g grep 2 $other 'let name = "BROWSER"'
+missing $g Sources
+clean $g
+
+for g in guard_login_argument guard_launcher_quoting guard_login_no_logging guard_login_lock_name guard_login_browser_name; do
   print -r -- "$g: passes when clean, caught ${caught[$g]:-0} seeded cases, passed ${passed[$g]:-0} harmless ones"
 done
 if (( ${#bad} )); then print -rl -- "${bad[@]}"; exit 1; fi

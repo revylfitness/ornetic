@@ -440,3 +440,31 @@ guard_login_no_logging() {
   if (( ${#found} )); then print -rl -- "${found[@]}"; return 1; fi
   return 0
 }
+
+# The lock that keeps logins one at a time is one file, and only AccountLoginLock.swift may name it. Any other
+# file that named it could open, lock or delete it without the checks made there. The search takes the name as
+# fixed text anywhere under Sources, comments included, so nothing has to be parsed.
+guard_login_lock_name() {
+  local hit rc
+  hit=$(grep -rnF -- 'login.lock' Sources 2>&1); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  hit=$(print -r -- "$hit" | grep -v '^Sources/ProfileKit/Plans/AccountLoginLock[.]swift:'); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  [[ -z "$hit" ]] && return 0
+  print -r -- "$hit"
+  return 1
+}
+
+# The variable that tells a command-line tool how to open a link is set in one place: the environment a login
+# is started with, built in AccountLoginEnvironment.swift. Set anywhere else, it could hand the login link to a
+# program Ornetic did not choose. The search takes the quoted name as fixed text anywhere under Sources.
+guard_login_browser_name() {
+  local hit rc
+  hit=$(grep -rnF -- '"BROWSER"' Sources 2>&1); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  hit=$(print -r -- "$hit" | grep -v '^Sources/ProfileKit/CLI/AccountLoginEnvironment[.]swift:'); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  [[ -z "$hit" ]] && return 0
+  print -r -- "$hit"
+  return 1
+}
