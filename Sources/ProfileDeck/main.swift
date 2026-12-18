@@ -9,6 +9,8 @@ let argv = CommandLine.arguments
 let invokedAs = URL(fileURLWithPath: argv[0]).lastPathComponent
 
 @MainActor func pdctl(_ args: [String]) -> Int32 {
+    // The check a Terminal login runs first. It builds nothing below: no login shell, no saved settings, no scan.
+    if LoginGateCommand.handles(args) { return LoginGateCommand.runLive(args) }
     if args.first == "status" { return StatusCommand.run(Array(args.dropFirst())) }
     if args.first == "menu" { return MenuCommand.run(Array(args.dropFirst())) }
     if args.first == "remove-server" { return RemoveServerCommand.run(Array(args.dropFirst())) }

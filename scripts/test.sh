@@ -71,6 +71,12 @@ out=$($bin pdctl plugins --codex --demo 2>&1); rc=$?
 print -r -- "$out"
 if (( rc != 0 )) || [[ "$out" != *"pstack@cursor-plugins"* || "$out" != *"status unknown"* ]]; then failed+=("Codex plugin demo"); fi
 
+step "pdctl login-gate with nothing to check"
+# The check a Terminal login runs first is reached in the real program, and refuses when it is handed nothing.
+out=$($bin pdctl login-gate 2>&1); rc=$?
+print -r -- "$out"
+if (( rc == 0 )) || [[ "$out" != "Ornetic: this login could not be checked. Nothing was started. Press Log In again in Ornetic." ]]; then failed+=("pdctl login-gate (exit $rc)"); fi
+
 step "old sidebar code is gone"
 old=$(grep -rlwE "DriftView|CatalogView|SetsView|LinksView|PluginsView|SecretsView|FindingsView|PlanPreviewSheet|AccountSheet|ToastState|undoLast" Sources/ProfileDeck Sources/ProfileDeckUI 2>/dev/null)
 if [[ -n "$old" ]]; then print -r -- "$old"; failed+=("old code still present"); fi
