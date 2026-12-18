@@ -126,7 +126,7 @@ public enum AccountLoginLock {
 
     /// One hold of the lock. The lock is free again when this is released, or when nothing refers to it any more.
     public final class Held: @unchecked Sendable {
-        /// The open lock file. It closes when a program is started from this process, so no child ever has it.
+        /// The open lock file. It closes when a program started from this process is loaded, so no child keeps it.
         let handle: Int32
         /// Which file is locked: device and inode.
         let file: DirIdentity
@@ -151,7 +151,9 @@ public enum AccountLoginLock {
         /// What this hold is for, or nil once it has been released.
         var livePurpose: Purpose? { notes.lock.withLock { alive ? why : nil } }
 
-        /// Gives the lock up, once. Closing the handle is the only way the lock is ever released.
+        /// Gives the lock up, once. The lock is let go by name and the handle is closed after it: a program being
+        /// started at that moment still has a copy of the handle until it is loaded, and closing alone would leave
+        /// the lock held for that long.
         public func release() { end() }
 
         /// Turns a hold taken for the decision into the hold of the attempt, without letting go in between.
@@ -170,7 +172,7 @@ public enum AccountLoginLock {
                 guard alive else { return }
                 alive = false
                 notes.held[file] = nil
-                close(handle)
+                AccountLoginLock.letGo(handle)
             }
         }
     }
@@ -260,6 +262,14 @@ public enum AccountLoginLock {
         case failed
     }
 
+    /// Lets the lock on this handle go, then closes it. Closing alone frees the lock only once every copy of the
+    /// handle is closed, and a program being started from this process has a copy until it is loaded. Letting go
+    /// by name frees it at once, and does nothing when this handle holds no lock.
+    fileprivate static func letGo(_ handle: Int32) {
+        _ = flock(handle, LOCK_UN)
+        close(handle)
+    }
+
     /// Opens and locks the lock file. Any error at any step gives `failed`, with the handle closed.
     private static func acquire(_ purpose: Purpose, _ deps: Dependencies) -> Acquired {
         let path = lockPath(deps)
@@ -269,7 +279,7 @@ public enum AccountLoginLock {
         let handle = path.withCString { open($0, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600) }
         guard handle >= 0 else { return .failed }
         var keep = false
-        defer { if !keep { close(handle) } }
+        defer { if !keep { letGo(handle) } }
         var st = stat()
         guard fstat(handle, &st) == 0, AccountLoginProbe.kind(st) == S_IFREG, st.st_uid == deps.owner,
               st.st_nlink == 1

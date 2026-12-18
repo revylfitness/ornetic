@@ -774,7 +774,7 @@ import Darwin
         #expect(m.registryReads == 0)
         #expect(m.asked == [])
         #expect(!Locks.free(m.lockFile))
-        close(handle)
+        Locks.letGo(handle)
         try Self.expect(m, c.args, nil)
 
         for purpose in [Lock.Purpose.decision, .attempt, .removal] {
@@ -939,7 +939,7 @@ import Darwin
         #expect(m.registryReads == 0)
         #expect(m.asked == [])
 
-        close(handle)
+        Locks.letGo(handle)
         try Self.expect(m, c.args, .accountChanged)
         #expect(m.registryReads == 2)
         #expect(m.asked == [])
@@ -1190,7 +1190,7 @@ import Darwin
     @Test func wrongArgumentsAreRefusedBeforeTheLockIsTried() throws {
         let c = try Self.ready()
         let handle = try #require(Locks.lockAsAnother(c.m.lockFile))
-        defer { close(handle) }
+        defer { Locks.letGo(handle) }
         for list in [[], [Gate.name], c.args + ["more"], Array(c.args.dropLast()), [Gate.name, "{}", "{}", "no-login"]] {
             try Self.expect(c.m, list, .notChecked, lockIsFree: false)
         }

@@ -215,10 +215,17 @@ import Darwin
         return handle
     }
 
+    /// Ends a hold taken with `lockAsAnother`: the lock is let go by name, then the handle is closed. Closing alone
+    /// would leave the lock held for as long as a program being started by another test still has a copy of it.
+    static func letGo(_ handle: Int32) {
+        _ = flock(handle, LOCK_UN)
+        close(handle)
+    }
+
     /// Whether nobody holds the lock on this file.
     static func free(_ url: URL) -> Bool {
         guard let handle = lockAsAnother(url) else { return false }
-        close(handle)
+        letGo(handle)
         return true
     }
 
@@ -278,7 +285,7 @@ import Darwin
         #expect(Self.label(Lock.take(for: .decision, m.deps)) == "another copy")
         #expect(Self.label(Lock.take(for: .removal, m.deps)) == "another copy")
         #expect(Self.label(Lock.takeForGate(m.deps)) == "busy")
-        close(theirs)
+        Self.letGo(theirs)
         #expect(Self.label(Lock.take(for: .decision, m.deps)) == "taken")
     }
 
@@ -307,6 +314,31 @@ import Darwin
         #expect(Self.label(Lock.take(for: .decision, m.deps)) == "taken")
     }
 
+    /// A program being started from this process has a copy of the lock's handle until it is loaded. The lock is
+    /// free the moment it is given up all the same, whether the hold is released or dropped.
+    @Test func theLockIsFreeAtOnceEvenWhileACopyOfItsHandleIsOpen() throws {
+        let m = try Machine()
+        let held = try #require(Lock.take(for: .decision, m.deps).held)
+        let copy = dup(held.handle)
+        try #require(copy >= 0)
+        defer { close(copy) }
+        #expect(!Self.free(m.lockFile))
+        held.release()
+        #expect(Self.free(m.lockFile))
+        #expect(Self.label(Lock.take(for: .attempt, m.deps)) == "taken")
+
+        var second = -1 as Int32
+        do {
+            let dropped = try #require(Lock.take(for: .removal, m.deps).held)
+            second = dup(dropped.handle)
+            #expect(!Self.free(m.lockFile))
+        }
+        try #require(second >= 0)
+        defer { close(second) }
+        #expect(Self.free(m.lockFile))
+        #expect(Self.label(Lock.take(for: .decision, m.deps)) == "taken")
+    }
+
     @Test func aHoldThatWasGivenUpIsNotTakenForOneHere() throws {
         // Once this process has let go, a hold by another copy must read as another copy's.
         let m = try Machine()
@@ -314,7 +346,7 @@ import Darwin
         held.release()
         var theirs = try #require(Self.lockAsAnother(m.lockFile))
         #expect(Self.label(Lock.take(for: .decision, m.deps)) == "another copy")
-        close(theirs)
+        Self.letGo(theirs)
 
         // The same after a hold that was dropped without a release.
         do {
@@ -323,7 +355,7 @@ import Darwin
         }
         theirs = try #require(Self.lockAsAnother(m.lockFile))
         #expect(Self.label(Lock.take(for: .decision, m.deps)) == "another copy")
-        close(theirs)
+        Self.letGo(theirs)
 
         // And after a take that gave the lock back by itself.
         try m.leave(bytes: Data("damaged".utf8))
@@ -331,7 +363,7 @@ import Darwin
         theirs = try #require(Self.lockAsAnother(m.lockFile))
         #expect(Self.label(Lock.take(for: .decision, m.deps)) == "another copy")
         #expect(Self.label(Lock.takeForGate(m.deps)) == "busy")
-        close(theirs)
+        Self.letGo(theirs)
     }
 
     @Test func givingAHoldUpAgainLeavesALaterHoldAlone() throws {
@@ -401,7 +433,7 @@ import Darwin
         #expect(gone.purpose == .decision)
         let theirs = try #require(Self.lockAsAnother(m.lockFile))
         #expect(Self.label(Lock.take(for: .removal, m.deps)) == "another copy")
-        close(theirs)
+        Self.letGo(theirs)
 
         let gate = try #require(Lock.takeForGate(m.deps).held)
         #expect(!gate.turnIntoAttempt())
