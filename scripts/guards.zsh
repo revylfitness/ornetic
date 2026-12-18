@@ -58,6 +58,9 @@ guard_launcher_quoting() {
     '    public static func shimText(_ identity: Identity, env: PDEnvironment, appProgram: String = Launcher.appProgram) -> String {'
     '        return text == shimText(identity, env: env) ? .installed : .outdated'
     '                try Data(shimText(i, env: env).utf8).write(to: p, options: .atomic)'
+    '    public static func loginScript(_ launch: LoginLaunch, env: PDEnvironment, appProgram: String = Launcher.appProgram) -> String? {'
+    '        guard let loginText = loginScript(launch, env: env, appProgram: appProgram) else { throw loginNotPrepared }'
+    '        try FileOps.atomicWrite(Data(loginText.utf8), to: file, mode: 0o700)'
   )
   [[ -f $file && -r $file ]] || { print -r -- "cannot read $file"; return 1 }
   lines=("${(@f)$(<$file)}")
@@ -80,7 +83,8 @@ guard_launcher_quoting() {
     [[ ${line//ShellText\(\)/} == *'ShellText('* ]] && why+=("ShellText made with a starting text")
     [[ $line == *(var|let)' s'[' :=']* && $line != '        var s = ShellText()' ]] && why+=("s is something other than a ShellText")
     [[ $line == *'_ s: '* && $line != *'_ s: inout ShellText'* ]] && why+=("s is something other than a ShellText")
-    if [[ $line == *'script(for:'* || $line == *'shimText('* || $line == *'Data('* || $line == *[wW]'rite('* ]] \
+    if [[ $line == *'script(for:'* || $line == *'shimText('* || $line == *'loginScript('* || $line == *'loginText'* \
+          || $line == *'Data('* || $line == *[wW]'rite('* ]] \
        && (( ! ${known[(Ie)$line]} )); then
       why+=("a script's text is named, or a file written, on a line this check does not know")
     fi

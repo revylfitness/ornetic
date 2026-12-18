@@ -187,4 +187,135 @@ public enum Launcher {
         }
         return removed
     }
+
+    // MARK: A login in Terminal
+
+    /// What a Terminal login is started with.
+    public struct LoginLaunch: Sendable, Equatable {
+        /// The account that was agreed to in the app.
+        public var ref: AccountRef
+        /// The account's name as the app shows it. It goes into the window title and nowhere else.
+        public var name: String
+        /// The program file that was agreed to. The script starts this file by its full path and no other.
+        public var cli: CLIIdentity
+        /// What Ornetic could tell about the account's login when Log In was pressed.
+        public var agreed: AccountLoginState
+        /// The one fixed word the tool is started with. The caller hands it in, because only one file in the
+        /// app may spell that word.
+        public var argument: String
+
+        public init(ref: AccountRef, name: String, cli: CLIIdentity, agreed: AccountLoginState, argument: String) {
+            self.ref = ref
+            self.name = name
+            self.cli = cli
+            self.agreed = agreed
+            self.argument = argument
+        }
+    }
+
+    /// Thrown when a login's file is asked for and there is no script to put in it.
+    public static let loginNotPrepared = PDError.refused("Ornetic could not prepare this login. Nothing was started.")
+
+    /// What a login script does when your home folder or the account's variable is not what the script was
+    /// written for. The line is the one the last check prints for a changed account.
+    static let loginRefusal: StaticString = "{ echo 'Ornetic: this account changed. Nothing was started.'; exit 1; }"
+
+    /// The variable that tells a tool which account's folder to use. Antigravity has none, and no login of
+    /// this kind.
+    static func loginSelector(_ tool: Identity.Tool) -> StaticString? {
+        switch tool {
+        case .claude: "CLAUDE_CONFIG_DIR"
+        case .codex: "CODEX_HOME"
+        case .antigravity: nil
+        }
+    }
+
+    /// The folder a login names to its tool, as the login inside the app names it. For Claude Code that is the
+    /// recorded path in the form Ornetic starts the tool with: Claude Code names its Keychain entry after this
+    /// very text. For Codex it is the folder with every link resolved.
+    static func loginFolder(_ ref: AccountRef) -> String? {
+        switch ref.tool {
+        // A path that does not start at the root is refused before it is put into its standard form, which
+        // would quietly make it a full path below whatever folder the app runs in.
+        case .claude: startsAtTheRoot(ref.recordedPath) ? AccountLoginProbe.startPath(ref.recordedPath) : nil
+        case .codex: ref.realPath
+        case .antigravity: nil
+        }
+    }
+
+    /// Whether a path can be handed on as it is: it starts at the root, and holds no zero byte, which would
+    /// cut it short on its way to a program.
+    static func startsAtTheRoot(_ path: String) -> Bool { path.hasPrefix("/") && !path.utf8.contains(0) }
+
+    /// The script a Terminal login runs, or nil when one cannot be written safely.
+    ///
+    /// It is not the general script. It never asks for the account's saved environment, so nothing can replace
+    /// the account's variable after the script has put it in place. Its checks run after your login shell has
+    /// loaded, so they see the values the tool will get: your home folder is the one Ornetic knows, and the
+    /// variable holds exactly the account's folder, or for a default account is not there at all. Then the app's
+    /// own program makes the last check, and only when that ends well does the tool start, by its full path.
+    ///
+    /// Nil for Antigravity, for a program, a home folder or an account folder whose path does not start at the
+    /// root, for a value with a zero byte in it, for an empty argument, and when the last check could not read
+    /// back what it would be handed. Nothing is ever started by a bare name.
+    public static func loginScript(_ launch: LoginLaunch, env: PDEnvironment, appProgram: String = Launcher.appProgram) -> String? {
+        let ref = launch.ref
+        let home = env.home.path
+        guard let selector = loginSelector(ref.tool) else { return nil }
+        var folder: String?
+        if !ref.isDefault {
+            guard let named = loginFolder(ref), startsAtTheRoot(named) else { return nil }
+            folder = named
+        }
+        // The last check reads its arguments back before it looks at anything. What it would not take, it
+        // would only refuse later, in the terminal; an empty list is refused here in the same way.
+        let gate = LoginGateCommand.arguments(ref, cli: launch.cli, agreed: launch.agreed)
+        let handed = LoginGateCommand.Request(ref: ref, cli: launch.cli, agreed: launch.agreed)
+        guard LoginGateCommand.parse([LoginGateCommand.name] + gate) == handed,
+              startsAtTheRoot(launch.cli.realPath), startsAtTheRoot(appProgram), startsAtTheRoot(home),
+              // A program that is itself named pdctl answers to its first word, so it would never reach the check.
+              URL(fileURLWithPath: appProgram).lastPathComponent != "pdctl",
+              !launch.argument.isEmpty, !launch.argument.utf8.contains(0), !launch.name.utf8.contains(0)
+        else { return nil }
+
+        var s = ShellText()
+        s.fixed("#!/bin/zsh -l\n")
+        s.fixed("rm -f -- \"$0\"\n")
+        // Each comparison has a quoted value on its right, so the value is plain text and never a pattern.
+        s.fixed("[[ \"$HOME\" == "); s.word(home); s.fixed(" ]] || "); s.fixed(loginRefusal); s.fixed("\n")
+        if let folder {
+            s.fixed("export "); s.fixed(selector); s.fixed("="); s.word(folder); s.fixed("\n")
+            s.fixed("[[ \"$"); s.fixed(selector); s.fixed("\" == "); s.word(folder); s.fixed(" ]] || "); s.fixed(loginRefusal); s.fixed("\n")
+        } else {
+            // A default account is found by the variable being absent. One that is there but empty is still there.
+            s.fixed("unset "); s.fixed(selector); s.fixed("\n")
+            s.fixed("[[ -z \"${"); s.fixed(selector); s.fixed("+x}\" ]] || "); s.fixed(loginRefusal); s.fixed("\n")
+        }
+        // The window title: a fixed format, with the app and the account's name as quoted values.
+        s.fixed("printf '\\033]0;%s · %s\\007' "); s.word(ref.tool.appName); s.fixed(" "); s.word(launch.name); s.fixed("\n")
+        // Always the app's own program, never the pdctl link, which can point at an older copy. The check
+        // prints its own line when it refuses.
+        s.word(appProgram); s.fixed(" pdctl "); s.word(LoginGateCommand.name); s.fixed(" "); s.words(gate); s.fixed(" || exit 1\n")
+        s.fixed("exec "); s.words([launch.cli.realPath, launch.argument]); s.fixed("\n")
+        return s.text
+    }
+
+    /// Writes a login's one-shot `.command` file (mode 0700) in the app's tmp folder, named like any other
+    /// launch. Throws `loginNotPrepared`, and leaves nothing behind, when there is no script to put in it.
+    public static func writeLoginCommandFile(_ launch: LoginLaunch, env: PDEnvironment, appProgram: String = Launcher.appProgram) throws -> URL {
+        guard let loginText = loginScript(launch, env: env, appProgram: appProgram) else { throw loginNotPrepared }
+        try FileOps.ensureDirectory(env.tmpDir, mode: 0o700)
+        let file = env.tmpDir.appendingPathComponent("launch-" + Slug.sanitize(launch.ref.slug) + "-" + Catalog.newID() + ".command")
+        try FileOps.atomicWrite(Data(loginText.utf8), to: file, mode: 0o700)
+        return file
+    }
+
+    /// Writes a login's one-shot `.command` file and opens it with the chosen terminal.
+    @discardableResult
+    public static func openLogin(_ launch: LoginLaunch, env: PDEnvironment, terminalApp: String = "Terminal", appProgram: String = Launcher.appProgram) throws -> URL {
+        let file = try writeLoginCommandFile(launch, env: env, appProgram: appProgram)
+        let r = try Subprocess.run("/usr/bin/open", ["-a", terminalApp, file.path], environment: ProcessInfo.processInfo.environment, timeout: 15)
+        guard r.ok else { throw PDError.cliFailed(command: "open -a " + terminalApp, status: r.status, stderr: r.stderr) }
+        return file
+    }
 }

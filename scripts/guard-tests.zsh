@@ -169,6 +169,10 @@ changed $g "a value added to a command's text" $launcher 'Data(shimText(i, env: 
 seeded $g "a script's text kept to be changed" $launcher '        var body = script(for: identity, cwd: cwd, env: env)'
 seeded $g "a file written from other text" $launcher '        try FileOps.atomicWrite(Data(("cd " + cwd.path).utf8), to: file, mode: 0o700)'
 seeded $g "other text written straight to a file" $launcher '        try body.write(to: file, atomically: true, encoding: .utf8)'
+changed $g "a value added to the login file's text" $launcher 'Data(loginText.utf8)' 'Data((loginText + launch.ref.slug).utf8)'
+changed $g "a value added where the login script is fetched" $launcher 'guard let loginText = loginScript(launch, env: env, appProgram: appProgram) else' 'guard let loginText = loginScript(launch, env: env, appProgram: appProgram).map({ $0 + launch.name }) else'
+seeded $g "a login script's text kept to be changed" $launcher '        var body = loginScript(launch, env: env)'
+seeded $g "a login script's text used again" $launcher '        let longer = loginText.appending(launch.name)'
 missing $g $launcher
 clean $g
 

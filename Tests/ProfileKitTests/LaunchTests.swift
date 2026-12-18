@@ -462,6 +462,687 @@ import Testing
         #expect(o.status == 1)
         #expect(!FileOps.entryExists(r.marker))
     }
+
+    // MARK: A login in Terminal
+
+    /// Everything a login script can reach for, as stand-ins that write down how they were started: the app's own
+    /// program (the last check), the agreed tool, the `pdctl` link, and the tool the general script would start.
+    struct LoginRig {
+        let home: TestHome
+        let env: PDEnvironment
+        var launch: Launcher.LoginLaunch
+        /// What the account's folder variable must hold when the tool starts. Nil for a default account, whose
+        /// variable must not be there at all.
+        let folder: String?
+        let program: URL
+        let gateStarts: URL
+        let toolStarts: URL
+        /// Written if the `pdctl` link in ~/.local/bin is ever run.
+        let linkUsed: URL
+        /// Written if the tool the settings name is run in place of the agreed one.
+        let otherToolUsed: URL
+        /// Must never appear: `Hostile` text creates it if any of it reaches a shell outside a quoted value.
+        let canary: URL
+        /// Where the shell looks for your startup files, so a test can write one and yours are never read.
+        let startup: URL
+    }
+
+    /// One start of a stand-in, as it wrote it down: the path it was started by, its arguments, and the two
+    /// folder variables as it saw them, nil when a variable was not there at all.
+    struct Start: Equatable {
+        var program: String
+        var words: [String]
+        var claudeFolder: String?
+        var codexFolder: String?
+
+        func folder(_ tool: Identity.Tool) -> String? { tool == .codex ? codexFolder : claudeFolder }
+    }
+
+    static let accountChanged = "Ornetic: this account changed. Nothing was started.\n"
+
+    /// The variable's name is spelled out here, so a wrong name in the script cannot agree with itself.
+    func variable(_ tool: Identity.Tool) -> String { tool == .codex ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR" }
+
+    func title(_ tool: Identity.Tool, _ name: String = "Work") -> String { "\u{1B}]0;" + tool.appName + " · " + name + "\u{07}" }
+
+    func mode(_ url: URL) throws -> Int? { (try FileManager.default.attributesOfItem(atPath: url.path))[.posixPermissions] as? Int }
+
+    /// A stand-in that adds one record to `record` each time it runs: every value ends with a zero byte, and the
+    /// number of arguments comes before them, so no argument can pass for two.
+    func recorder(_ record: URL, then rest: String = "") -> String {
+        "#!/bin/sh\nprintf '%s\\0' \"$0\" \"$#\" \"$@\" \"${CLAUDE_CONFIG_DIR+set}\" \"${CLAUDE_CONFIG_DIR-}\" \"${CODEX_HOME+set}\" \"${CODEX_HOME-}\" >> "
+            + record.path.shellQuoted + "\n" + rest
+    }
+
+    func starts(_ record: URL) throws -> [Start] {
+        guard let data = FileManager.default.contents(atPath: record.path) else { return [] }
+        var fields = data.split(separator: 0, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
+        try #require(fields.popLast() == "", "the record ends with the end of its last value")
+        var out: [Start] = []
+        var at = 0
+        while at < fields.count {
+            try #require(at + 1 < fields.count)
+            let count = try #require(Int(fields[at + 1]))
+            let end = at + 2 + count
+            try #require(end + 4 <= fields.count)
+            func folder(_ i: Int) -> String? { fields[i] == "set" ? fields[i + 1] : nil }
+            out.append(Start(program: fields[at], words: Array(fields[(at + 2)..<end]), claudeFolder: folder(end), codexFolder: folder(end + 2)))
+            at = end + 4
+        }
+        return out
+    }
+
+    /// The one start a record holds.
+    func only(_ record: URL, sourceLocation: SourceLocation = #_sourceLocation) throws -> Start {
+        let all = try starts(record)
+        try #require(all.count == 1, "started \(all.count) times", sourceLocation: sourceLocation)
+        return all[0]
+    }
+
+    /// Neither the last check nor the tool was started, nor anything else a script could reach for.
+    func expectNothingStarted(_ r: LoginRig, _ note: String, sourceLocation: SourceLocation = #_sourceLocation) throws {
+        #expect(try starts(r.gateStarts).isEmpty, "\(note): the last check was asked", sourceLocation: sourceLocation)
+        #expect(try starts(r.toolStarts).isEmpty, "\(note): the tool was started", sourceLocation: sourceLocation)
+        #expect(!FileOps.entryExists(r.linkUsed), "\(note): the pdctl link was used", sourceLocation: sourceLocation)
+        #expect(!FileOps.entryExists(r.otherToolUsed), "\(note): another program was started", sourceLocation: sourceLocation)
+    }
+
+    /// An account, the stand-ins, and what a login for that account is started with.
+    ///
+    /// The account's folder is written in three ways that all differ: the recorded path runs through a link and
+    /// holds `/./` and a last slash, the path Ornetic starts Claude Code with is that without the `/./` and the
+    /// slash, and the real path has the link resolved. The tool's path holds `/./` too. So a script that names
+    /// the wrong one of them, or tidies a path, starts something a test can tell apart.
+    /// With `inside`, the home folder, the account and every program sit under a folder of that name.
+    func loginRig(_ tool: Identity.Tool, isDefault: Bool = false, home h: TestHome, inside: String? = nil,
+                  slug: String = "work", name: String = "Work", folderName: String = "work",
+                  agreed: AccountLoginState = .noLogin, argument: String? = nil, gateStatus: Int32 = 0) throws -> LoginRig {
+        let base = inside.map { h.root.appendingPathComponent($0) } ?? h.root
+        try FileOps.ensureDirectory(base)
+        var env = h.env
+        if inside != nil { env.home = base }
+        let gateStarts = h.root.appendingPathComponent("gate-starts.bin")
+        let toolStarts = h.root.appendingPathComponent("tool-starts.bin")
+        let linkUsed = h.root.appendingPathComponent("link-used")
+        let otherToolUsed = h.root.appendingPathComponent("other-tool-used")
+        let startup = h.root.appendingPathComponent("startup")
+        try FileOps.ensureDirectory(startup)
+
+        let ref: AccountRef
+        let folder: String?
+        if isDefault {
+            let dir = base.appendingPathComponent(tool == .codex ? ".codex" : ".claude")
+            try FileOps.ensureDirectory(dir)
+            ref = AccountRef(slug: slug, tool: tool, isDefault: true, recordedPath: dir.path, realPath: FileOps.realPath(dir),
+                             folder: DirIdentity(device: 1, inode: 2))
+            folder = nil
+        } else {
+            let dir = base.appendingPathComponent("accounts").appendingPathComponent(folderName)
+            try FileOps.ensureDirectory(dir)
+            try FileManager.default.createSymbolicLink(at: base.appendingPathComponent("link"), withDestinationURL: base.appendingPathComponent("accounts"))
+            ref = AccountRef(slug: slug, tool: tool, isDefault: false, recordedPath: base.path + "/link/./" + folderName + "/",
+                             realPath: FileOps.realPath(dir), folder: DirIdentity(device: 1, inode: 2))
+            folder = tool == .codex ? ref.realPath : base.path + "/link/" + folderName
+        }
+
+        // The path has a space in it, as the app's own path can.
+        let program = base.appendingPathComponent("Stand In.app/Contents/MacOS/ProfileDeck")
+        try FileOps.ensureDirectory(program.deletingLastPathComponent())
+        try executable(recorder(gateStarts, then: gateStatus == 0 ? "" : "echo 'the last check says no'\nexit " + String(gateStatus) + "\n"), at: program)
+        let tools = base.appendingPathComponent("tools")
+        try FileOps.ensureDirectory(tools)
+        try executable(recorder(toolStarts), at: tools.appendingPathComponent("fake tool"))
+        let cli = CLIIdentity(realPath: base.path + "/tools/./fake tool", device: 3, inode: 4, size: 5, modifiedSeconds: 6,
+                              modifiedNanoseconds: 7, sha256: String(repeating: "a", count: 64))
+        try FileOps.ensureDirectory(env.localBin)
+        try executable("#!/bin/sh\n: > " + linkUsed.path.shellQuoted + "\n", at: env.localBin.appendingPathComponent("pdctl"))
+        let other = base.appendingPathComponent("other-tool")
+        try executable("#!/bin/sh\n: > " + otherToolUsed.path.shellQuoted + "\n", at: other)
+        env.claudePath = other
+        env.codexCommand = other
+
+        let launch = Launcher.LoginLaunch(ref: ref, name: name, cli: cli, agreed: agreed,
+                                          argument: argument ?? (tool == .codex ? "login" : "/login"))
+        return LoginRig(home: h, env: env, launch: launch, folder: folder, program: program, gateStarts: gateStarts,
+                        toolStarts: toolStarts, linkUsed: linkUsed, otherToolUsed: otherToolUsed,
+                        canary: h.root.appendingPathComponent("canary"), startup: startup)
+    }
+
+    func loginText(_ r: LoginRig) throws -> String {
+        try #require(Launcher.loginScript(r.launch, env: r.env, appProgram: r.program.path))
+    }
+
+    /// A login's script, written where it can be run. A script deletes itself, so every run gets a new one.
+    func loginFile(_ r: LoginRig) throws -> URL { try file(loginText(r), "login.command", in: r.home) }
+
+    /// Runs a login's file the way a terminal does: the file itself, so its first line decides the shell, and that
+    /// shell is a login shell. The shell reads its startup file from the rig's folder, never from yours. `startup`
+    /// is what that file holds, `exported` what the shell was handed besides, and `home` the home folder it was
+    /// handed when that is not the rig's.
+    func loginOutcome(_ script: URL, _ r: LoginRig, home: String? = nil, exported: [String: String] = [:],
+                      startup: String? = nil, path: String = "/usr/bin:/bin", canary: Bool = false) throws -> Outcome {
+        let startupFile = r.startup.appendingPathComponent(".zprofile")
+        try? FileManager.default.removeItem(at: startupFile)
+        if let startup { try Data(startup.utf8).write(to: startupFile) }
+        let p = Process()
+        p.executableURL = script
+        var environment = ["PATH": path, "HOME": home ?? r.env.home.path, "ZDOTDIR": r.startup.path]
+        environment.merge(exported) { _, handed in handed }
+        if canary { environment["PD_CANARY"] = r.canary.path }
+        p.environment = environment
+        p.currentDirectoryURL = r.home.root
+        p.standardInput = FileHandle.nullDevice
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        try p.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return Outcome(status: p.terminationStatus, output: String(decoding: data, as: UTF8.self))
+    }
+
+    @Test(arguments: [Identity.Tool.claude, .codex])
+    func aLoginStartsTheAgreedProgramWithTheAccountsFolder(_ tool: Identity.Tool) throws {
+        let h = try TestHome()
+        let r = try loginRig(tool, home: h)
+        let ref = r.launch.ref
+        let folder = try #require(r.folder)
+        // The three ways to write the folder differ, so the test can tell which one the script took.
+        if tool == .claude {
+            #expect(folder == AccountLoginProbe.startPath(ref.recordedPath))
+            #expect(folder != ref.recordedPath && folder != ref.realPath)
+        } else {
+            #expect(folder == ref.realPath)
+            #expect(folder != ref.recordedPath && folder != AccountLoginProbe.startPath(ref.recordedPath))
+        }
+        #expect(r.launch.cli.realPath != URL(fileURLWithPath: r.launch.cli.realPath).standardizedFileURL.path)
+
+        let script = try loginFile(r)
+        let o = try loginOutcome(script, r, exported: ["CLAUDE_CONFIG_DIR": "/exported/by/the/shell", "CODEX_HOME": "/exported/by/the/shell"])
+        #expect(o.status == 0, "\(o.output)")
+        #expect(o.output == title(tool), "the window's title and nothing more")
+        let started = try only(r.toolStarts)
+        #expect(started.program == r.launch.cli.realPath, "the agreed file, by the very path that was agreed to")
+        #expect(started.words == [r.launch.argument])
+        #expect(started.words == [tool == .codex ? "login" : "/login"])
+        #expect(started.folder(tool) == folder)
+        let asked = try only(r.gateStarts)
+        #expect(asked.program == r.program.path)
+        #expect(asked.words == ["pdctl", "login-gate"] + LoginGateCommand.arguments(ref, cli: r.launch.cli, agreed: r.launch.agreed))
+        #expect(asked.folder(tool) == folder, "the last check sees the folder the tool will be handed")
+        #expect(!FileOps.entryExists(r.linkUsed))
+        #expect(!FileOps.entryExists(r.otherToolUsed))
+        #expect(!FileOps.entryExists(script), "removed itself")
+    }
+
+    static let handedByTheShell: [String?] = [nil, "", "/exported/by/the/shell"]
+
+    /// A default account is found by its variable being absent, so the tool and the last check must both run
+    /// without it, whatever the shell had exported.
+    @Test(arguments: [Identity.Tool.claude, .codex], LaunchTests.handedByTheShell)
+    func aDefaultAccountsLoginRunsWithItsFolderVariableGone(_ tool: Identity.Tool, _ handed: String?) throws {
+        let h = try TestHome()
+        let r = try loginRig(tool, isDefault: true, home: h)
+        #expect(r.folder == nil)
+        let script = try loginFile(r)
+        let o = try loginOutcome(script, r, exported: handed.map { [variable(tool): $0] } ?? [:])
+        #expect(o.status == 0, "\(o.output)")
+        #expect(o.output == title(tool))
+        let started = try only(r.toolStarts)
+        #expect(started.program == r.launch.cli.realPath)
+        #expect(started.words == [r.launch.argument])
+        #expect(started.folder(tool) == nil, "the tool was handed the variable")
+        let asked = try only(r.gateStarts)
+        #expect(asked.words == ["pdctl", "login-gate"] + LoginGateCommand.arguments(r.launch.ref, cli: r.launch.cli, agreed: r.launch.agreed))
+        #expect(asked.folder(tool) == nil, "the last check was handed the variable")
+        #expect(!FileOps.entryExists(r.linkUsed))
+        #expect(!FileOps.entryExists(script), "removed itself")
+    }
+
+    /// The last check takes only the words `LoginGateCommand.arguments` writes, in their order, and reads the
+    /// same account, program file and state back from them.
+    @Test(arguments: [Identity.Tool.claude, .codex], AccountLoginState.allCases)
+    func theLastCheckIsHandedExactlyTheAgreedWordsOnce(_ tool: Identity.Tool, _ agreed: AccountLoginState) throws {
+        for isDefault in [false, true] {
+            let h = try TestHome()
+            let r = try loginRig(tool, isDefault: isDefault, home: h, agreed: agreed)
+            let o = try loginOutcome(loginFile(r), r)
+            #expect(o.status == 0, "\(o.output)")
+            let words = LoginGateCommand.arguments(r.launch.ref, cli: r.launch.cli, agreed: agreed)
+            #expect(words.count == 3 && words.last == agreed.rawValue)
+            let asked = try only(r.gateStarts)
+            #expect(asked.program == r.program.path, "the app's own program")
+            #expect(asked.words == ["pdctl", "login-gate"] + words)
+            #expect(LoginGateCommand.parse(Array(asked.words.dropFirst()))
+                == LoginGateCommand.Request(ref: r.launch.ref, cli: r.launch.cli, agreed: agreed))
+            #expect(asked.folder(tool) == r.folder, "the folder variable is in place before the check runs")
+            #expect(try only(r.toolStarts).folder(tool) == r.folder)
+        }
+    }
+
+    @Test(arguments: [Identity.Tool.claude, .codex], [false, true])
+    func aChangedHomeFolderStartsNothing(_ tool: Identity.Tool, _ isDefault: Bool) throws {
+        let h = try TestHome()
+        let r = try loginRig(tool, isDefault: isDefault, home: h)
+        let home = r.env.home.path
+        // The name, the home folder the shell is handed, and what its startup file holds.
+        let changes: [(String, String?, String?)] = [
+            ("another folder", h.root.appendingPathComponent("someone else").path, nil),
+            ("one slash more", home + "/", nil),
+            ("the folder above", r.env.home.deletingLastPathComponent().path, nil),
+            ("changed by a startup file", nil, "export HOME=" + (home + "-other").shellQuoted + "\n"),
+        ]
+        for (name, handed, startup) in changes {
+            let script = try loginFile(r)
+            let o = try loginOutcome(script, r, home: handed, startup: startup)
+            #expect(o.status == 1, "\(name)")
+            #expect(o.output == LaunchTests.accountChanged, "\(name): \(o.output)")
+            try expectNothingStarted(r, name)
+            #expect(!FileOps.entryExists(script), "\(name): removed itself")
+        }
+    }
+
+    /// What a startup file can do to an account's folder variable before a login script's own lines run.
+    enum FolderTrick: CaseIterable, Sendable {
+        /// The variable turns what it is given into capitals.
+        case capitals
+        /// The variable keeps only the first four characters.
+        case cutShort
+        /// `export` does nothing, and the shell had exported another folder.
+        case exportDoesNothing
+        /// `export` does nothing, and the variable was never there.
+        case exportDoesNothingAndNoneWasThere
+        /// The variable holds another folder and cannot be changed.
+        case readOnly
+        /// The variable takes whole numbers only.
+        case wholeNumber
+
+        func startup(_ variable: String) -> String {
+            switch self {
+            case .capitals: "typeset -u " + variable + "\n"
+            case .cutShort: "typeset -L 4 " + variable + "\n"
+            case .exportDoesNothing, .exportDoesNothingAndNoneWasThere: "alias export=':'\n"
+            case .readOnly: "readonly " + variable + "=/another/folder\n"
+            case .wholeNumber: "typeset -i " + variable + "\n"
+            }
+        }
+
+        var exported: String? { self == .exportDoesNothing ? "/another/folder" : nil }
+
+        /// Whether the script runs on to its own check, which is then what refuses. With the others zsh itself
+        /// stops the script at the line that gives the variable its value.
+        var reachesTheCheck: Bool { self != .readOnly && self != .wholeNumber }
+    }
+
+    @Test(arguments: [Identity.Tool.claude, .codex], FolderTrick.allCases)
+    func aFolderVariableThatDoesNotHoldItsValueStartsNothing(_ tool: Identity.Tool, _ trick: FolderTrick) throws {
+        let h = try TestHome()
+        let r = try loginRig(tool, home: h)
+        let folder = try #require(r.folder)
+        #expect(folder != folder.uppercased() && folder.count > 4, "the tricks change this folder's text")
+        let script = try loginFile(r)
+        let o = try loginOutcome(script, r, exported: trick.exported.map { [variable(tool): $0] } ?? [:],
+                                 startup: trick.startup(variable(tool)))
+        if trick.reachesTheCheck {
+            #expect(o.status == 1)
+            #expect(o.output == LaunchTests.accountChanged, "\(o.output)")
+        } else {
+            #expect(o.status != 0, "\(o.output)")
+        }
+        try expectNothingStarted(r, "\(trick)")
+    }
+
+    /// What a startup file can do so that a default account's folder variable stays where it is.
+    enum StayingTrick: CaseIterable, Sendable {
+        /// `unset` does nothing, and the shell had exported a folder.
+        case unsetDoesNothing
+        /// The same, with a function in place of `unset`.
+        case unsetIsAFunction
+        /// `unset` does nothing, and the variable is there with nothing in it. It is still there.
+        case thereButEmpty
+        /// The variable holds a folder and cannot be removed.
+        case readOnly
+        /// The variable holds nothing and cannot be removed.
+        case readOnlyAndEmpty
+
+        func startup(_ variable: String) -> String {
+            switch self {
+            case .unsetDoesNothing, .thereButEmpty: "alias unset=':'\n"
+            case .unsetIsAFunction: "unset() { : }\n"
+            case .readOnly: "readonly " + variable + "=/another/folder\n"
+            case .readOnlyAndEmpty: "readonly " + variable + "=\n"
+            }
+        }
+
+        var exported: String? {
+            switch self {
+            case .unsetDoesNothing, .unsetIsAFunction: "/another/folder"
+            case .thereButEmpty: ""
+            case .readOnly, .readOnlyAndEmpty: nil
+            }
+        }
+
+        var reachesTheCheck: Bool { self != .readOnly && self != .readOnlyAndEmpty }
+    }
+
+    @Test(arguments: [Identity.Tool.claude, .codex], StayingTrick.allCases)
+    func aDefaultAccountsFolderVariableThatStaysStartsNothing(_ tool: Identity.Tool, _ trick: StayingTrick) throws {
+        let h = try TestHome()
+        let r = try loginRig(tool, isDefault: true, home: h)
+        let script = try loginFile(r)
+        let o = try loginOutcome(script, r, exported: trick.exported.map { [variable(tool): $0] } ?? [:],
+                                 startup: trick.startup(variable(tool)))
+        if trick.reachesTheCheck {
+            #expect(o.status == 1)
+            #expect(o.output == LaunchTests.accountChanged, "\(o.output)")
+        } else {
+            #expect(o.status != 0, "\(o.output)")
+        }
+        try expectNothingStarted(r, "\(trick)")
+    }
+
+    @Test(arguments: [Identity.Tool.claude, .codex], [Int32(1), 2, 77])
+    func aRefusalByTheLastCheckStartsNothing(_ tool: Identity.Tool, _ status: Int32) throws {
+        for isDefault in [false, true] {
+            let h = try TestHome()
+            let r = try loginRig(tool, isDefault: isDefault, home: h, gateStatus: status)
+            let script = try loginFile(r)
+            let o = try loginOutcome(script, r)
+            #expect(o.status == 1)
+            // The check says why in its own line. The script adds nothing to it.
+            #expect(o.output == title(tool) + "the last check says no\n", "\(o.output)")
+            #expect(try starts(r.gateStarts).count == 1)
+            #expect(try starts(r.toolStarts).isEmpty, "the tool was started after a refusal")
+            #expect(!FileOps.entryExists(r.linkUsed))
+            #expect(!FileOps.entryExists(r.otherToolUsed))
+            #expect(!FileOps.entryExists(script), "removed itself")
+        }
+    }
+
+    enum Unusable: CaseIterable, Sendable { case missing, notAProgram, aFolder }
+
+    /// A last check that cannot be asked has not been passed.
+    @Test(arguments: [Identity.Tool.claude, .codex], Unusable.allCases)
+    func anAppProgramThatCannotBeRunStartsNothing(_ tool: Identity.Tool, _ how: Unusable) throws {
+        for isDefault in [false, true] {
+            let h = try TestHome()
+            let r = try loginRig(tool, isDefault: isDefault, home: h)
+            let script = try loginFile(r)
+            switch how {
+            case .missing: try FileManager.default.removeItem(at: r.program)
+            case .notAProgram: chmod(r.program.path, 0o644)
+            case .aFolder:
+                try FileManager.default.removeItem(at: r.program)
+                try FileOps.ensureDirectory(r.program)
+            }
+            let o = try loginOutcome(script, r)
+            #expect(o.status == 1, "\(o.output)")
+            #expect(o.output.hasPrefix(title(tool)), "the two checks before it passed: \(o.output)")
+            try expectNothingStarted(r, "\(how)")
+        }
+    }
+
+    /// Every other script uses the `pdctl` link when it is there. The link can point at an older copy of the app,
+    /// so a login asks the app's own program, also when the link's folder comes first where the shell looks.
+    @Test(arguments: [Identity.Tool.claude, .codex], [false, true])
+    func thePdctlLinkIsNeverUsedEvenWhenItIsThere(_ tool: Identity.Tool, _ isDefault: Bool) throws {
+        let h = try TestHome()
+        let r = try loginRig(tool, isDefault: isDefault, home: h)
+        let link = r.env.localBin.appendingPathComponent("pdctl")
+        #expect(Launcher.pdctlCall(r.env, appProgram: r.program.path) == [link.path], "any other script would use the link here")
+        let text = try loginText(r)
+        #expect(!text.contains(".local/bin"))
+        let o = try loginOutcome(file(text, "login.command", in: h), r, path: r.env.localBin.path + ":/usr/bin:/bin")
+        #expect(o.status == 0, "\(o.output)")
+        #expect(!FileOps.entryExists(r.linkUsed), "the link was run")
+        #expect(try only(r.gateStarts).program == r.program.path)
+        #expect(try starts(r.toolStarts).count == 1)
+    }
+
+    /// The saved environment could put another folder into the account's variable after the script has checked
+    /// it. The app's program writes down every call it gets: there is the one for the last check and no other.
+    @Test(arguments: [Identity.Tool.claude, .codex], [false, true])
+    func aLoginNeverAsksForTheSavedEnvironment(_ tool: Identity.Tool, _ isDefault: Bool) throws {
+        let h = try TestHome()
+        let r = try loginRig(tool, isDefault: isDefault, home: h)
+        let text = try loginText(r)
+        #expect(!text.contains("eval") && !text.contains("pd_env") && !text.contains(" env "))
+        let o = try loginOutcome(file(text, "login.command", in: h), r)
+        #expect(o.status == 0, "\(o.output)")
+        let calls = try starts(r.gateStarts)
+        #expect(calls.map { Array($0.words.prefix(2)) } == [["pdctl", "login-gate"]])
+        #expect(try starts(r.toolStarts).count == 1)
+    }
+
+    /// The name, the slug, the folder, the home folder, both program paths and the tool's argument are all values
+    /// here, and each of them tries to add a line of its own.
+    @Test(arguments: Hostile.allCases, [Identity.Tool.claude, .codex])
+    func aHostileValueRunsNothingExtraInALogin(_ hostile: Hostile, _ tool: Identity.Tool) throws {
+        for isDefault in [false, true] {
+            let h = try TestHome()
+            let r = try loginRig(tool, isDefault: isDefault, home: h, inside: hostile.text, slug: hostile.text,
+                                 name: hostile.text, folderName: hostile.text, argument: hostile.text)
+            #expect(r.env.home.path.contains(hostile.text) && r.program.path.contains(hostile.text))
+            #expect(r.launch.cli.realPath.contains(hostile.text) && r.launch.ref.recordedPath.contains(hostile.text))
+            if !isDefault {
+                let folder = try #require(r.folder)
+                #expect(folder.hasSuffix("/" + hostile.text))
+                if tool == .claude { #expect(folder == AccountLoginProbe.startPath(r.launch.ref.recordedPath)) }
+            }
+            let text = try loginText(r)
+            let o = try loginOutcome(file(text, "login.command", in: h), r, canary: true)
+            #expect(o.status == 0, "\(o.output)")
+            #expect(!FileOps.entryExists(r.canary), "something in the script ran as a command")
+            // The window title carries the name as plain text.
+            #expect(o.output == title(tool, hostile.text))
+            let started = try only(r.toolStarts)
+            #expect(started.program == r.launch.cli.realPath)
+            #expect(started.words == [hostile.text])
+            #expect(started.folder(tool) == r.folder)
+            let asked = try only(r.gateStarts)
+            #expect(asked.program == r.program.path)
+            #expect(asked.words == ["pdctl", "login-gate"] + LoginGateCommand.arguments(r.launch.ref, cli: r.launch.cli, agreed: r.launch.agreed))
+            #expect(LoginGateCommand.parse(Array(asked.words.dropFirst()))?.ref == r.launch.ref)
+            #expect(asked.folder(tool) == r.folder)
+            #expect(!FileOps.entryExists(r.linkUsed))
+
+            // Outside its quoted values, the script is the same text as one written for an ordinary account.
+            let plain = try loginRig(tool, isDefault: isDefault, home: try TestHome())
+            #expect(try skeleton(text) == skeleton(loginText(plain)))
+            #expect(try !skeleton(text).contains("PD_CANARY"))
+            #expect(try skeleton(text).split(separator: "\n").count == 8)
+        }
+    }
+
+    static let patterns = ["h*me", "h?me", "h[ao]me"]
+
+    /// Each of these names would match `home` if a comparison read it as a pattern, and the last would then not
+    /// even match itself.
+    @Test(arguments: LaunchTests.patterns, [Identity.Tool.claude, .codex])
+    func aPathWithPatternCharactersIsComparedAsPlainText(_ pattern: String, _ tool: Identity.Tool) throws {
+        let h = try TestHome()
+        let r = try loginRig(tool, home: h, inside: pattern, folderName: pattern)
+        let home = r.env.home.path
+        let folder = try #require(r.folder)
+        #expect(home.hasSuffix("/" + pattern) && folder.hasSuffix("/" + pattern))
+        let lookAlikeHome = String(home.dropLast(pattern.count)) + "home"
+        let lookAlikeFolder = String(folder.dropLast(pattern.count)) + "home"
+        // `export` does nothing here, so the variable holds what the shell exported and the comparison decides.
+        let exportDoesNothing = "alias export=':'\n"
+
+        var o = try loginOutcome(loginFile(r), r, home: lookAlikeHome)
+        #expect(o.status == 1)
+        #expect(o.output == LaunchTests.accountChanged, "\(o.output)")
+        try expectNothingStarted(r, "a home folder the pattern would match")
+
+        o = try loginOutcome(loginFile(r), r, exported: [variable(tool): lookAlikeFolder], startup: exportDoesNothing)
+        #expect(o.status == 1)
+        #expect(o.output == LaunchTests.accountChanged, "\(o.output)")
+        try expectNothingStarted(r, "an account folder the pattern would match")
+
+        o = try loginOutcome(loginFile(r), r, exported: [variable(tool): folder], startup: exportDoesNothing)
+        #expect(o.status == 0, "the same text is the same folder: \(o.output)")
+        #expect(try only(r.toolStarts).folder(tool) == folder)
+        #expect(try only(r.gateStarts).folder(tool) == folder)
+    }
+
+    @Test func noLoginScriptIsWrittenWhenItCouldNotBeASafeOne() throws {
+        typealias Change = (inout Launcher.LoginLaunch, inout PDEnvironment, inout String) -> Void
+        let h = try TestHome()
+        let r = try loginRig(.claude, home: h)
+        let relativeHome = try #require(URL(string: "relative/home"))
+        #expect(relativeHome.path == "relative/home")
+
+        // What is changed in each refused case is the only thing wrong with it: these are all written.
+        let written: [(String, Change)] = [
+            ("as it is", { _, _, _ in }),
+            ("Codex", { l, _, _ in l.ref.tool = .codex }),
+            ("a default account", { l, _, _ in l.ref.isDefault = true }),
+            ("a default account of Codex", { l, _, _ in l.ref.tool = .codex; l.ref.isDefault = true }),
+        ]
+        for (name, change) in written {
+            var launch = r.launch, env = r.env, program = r.program.path
+            change(&launch, &env, &program)
+            #expect(Launcher.loginScript(launch, env: env, appProgram: program) != nil, "\(name)")
+        }
+
+        let refused: [(String, Change)] = [
+            ("Antigravity", { l, _, _ in l.ref.tool = .antigravity }),
+            ("a default account of Antigravity", { l, _, _ in l.ref.tool = .antigravity; l.ref.isDefault = true }),
+            ("the tool as a bare name", { l, _, _ in l.cli.realPath = "claude" }),
+            ("the tool by a path that starts where you are", { l, _, _ in l.cli.realPath = "bin/claude" }),
+            ("no tool", { l, _, _ in l.cli.realPath = "" }),
+            ("the app's program as a bare name", { _, _, p in p = "ProfileDeck" }),
+            ("the app's program by a path that starts where you are", { _, _, p in p = "Ornetic.app/Contents/MacOS/ProfileDeck" }),
+            ("no app program", { _, _, p in p = "" }),
+            ("an app program that answers as pdctl", { _, _, p in p = "/somewhere/pdctl" }),
+            ("a home folder that does not start at the root", { _, e, _ in e.home = relativeHome }),
+            ("a home folder that does not start at the root, default account", { l, e, _ in l.ref.isDefault = true; e.home = relativeHome }),
+            ("a Claude Code folder that does not start at the root", { l, _, _ in l.ref.recordedPath = "relative/work" }),
+            ("a Codex folder that does not start at the root", { l, _, _ in l.ref.tool = .codex; l.ref.realPath = "relative/work" }),
+            ("a default account whose folder does not start at the root", { l, _, _ in l.ref.isDefault = true; l.ref.recordedPath = "relative/.claude" }),
+            ("no argument for the tool", { l, _, _ in l.argument = "" }),
+            ("an argument with a zero byte", { l, _, _ in l.argument = "/log\0in" }),
+            ("a name with a zero byte", { l, _, _ in l.name = "Wo\0rk" }),
+            ("a tool path with a zero byte", { l, _, _ in l.cli.realPath = "/tools/fake\0tool" }),
+            ("a hash the last check would not take", { l, _, _ in l.cli.sha256 = "abc" }),
+            ("an account too long for one argument", { l, _, _ in l.ref.slug = String(repeating: "s", count: 9000) }),
+        ]
+        for (name, change) in refused {
+            var launch = r.launch, env = r.env, program = r.program.path
+            change(&launch, &env, &program)
+            #expect(Launcher.loginScript(launch, env: env, appProgram: program) == nil, "\(name)")
+            #expect(throws: Launcher.loginNotPrepared, "\(name)") {
+                _ = try Launcher.writeLoginCommandFile(launch, env: env, appProgram: program)
+            }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: r.env.tmpDir.path).isEmpty, "\(name): a file was left behind")
+        }
+        // With no folder for such files yet, a refused one does not make it either.
+        try FileManager.default.removeItem(at: r.env.tmpDir)
+        var launch = r.launch
+        launch.ref.tool = .antigravity
+        #expect(throws: Launcher.loginNotPrepared) { _ = try Launcher.writeLoginCommandFile(launch, env: r.env, appProgram: r.program.path) }
+        #expect(!FileOps.entryExists(r.env.tmpDir))
+    }
+
+    @Test(arguments: [Identity.Tool.claude, .codex], [false, true])
+    func aLoginsCommandFileIsYoursAloneSitsInTheTmpFolderAndDeletesItself(_ tool: Identity.Tool, _ isDefault: Bool) throws {
+        let h = try TestHome()
+        let r = try loginRig(tool, isDefault: isDefault, home: h)
+        // The folder is made when it is missing, for you alone.
+        try FileManager.default.removeItem(at: r.env.tmpDir)
+        let file = try Launcher.writeLoginCommandFile(r.launch, env: r.env, appProgram: r.program.path)
+        #expect(try mode(r.env.tmpDir) == 0o700)
+        #expect(file.deletingLastPathComponent().path == r.env.tmpDir.path)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: r.env.tmpDir.path) == [file.lastPathComponent], "the one new file sits in the tmp folder itself")
+        #expect(file.lastPathComponent.range(of: #"^launch-work-[0-9a-f]{8}\.command$"#, options: .regularExpression) != nil, "\(file.lastPathComponent)")
+        #expect(try mode(file) == 0o700)
+        #expect(try String(contentsOf: file, encoding: .utf8) == loginText(r))
+
+        let o = try loginOutcome(file, r)
+        #expect(o.status == 0, "\(o.output)")
+        #expect(try only(r.toolStarts).program == r.launch.cli.realPath)
+        #expect(!FileOps.entryExists(file), "removed itself")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: r.env.tmpDir.path).isEmpty)
+
+        // A login that is refused leaves no file either: the file goes before anything is checked.
+        let again = try Launcher.writeLoginCommandFile(r.launch, env: r.env, appProgram: r.program.path)
+        #expect(again.lastPathComponent != file.lastPathComponent)
+        let refused = try loginOutcome(again, r, home: h.root.appendingPathComponent("someone else").path)
+        #expect(refused.status == 1)
+        #expect(!FileOps.entryExists(again), "removed itself")
+        #expect(try starts(r.toolStarts).count == 1, "the refused one started nothing")
+    }
+
+    @Test(arguments: LaunchTests.oddSlugs)
+    func aSlugCannotMoveOrRenameALoginsCommandFile(_ slug: String) throws {
+        let h = try TestHome()
+        let r = try loginRig(.claude, home: h, slug: slug)
+        let file = try Launcher.writeLoginCommandFile(r.launch, env: r.env, appProgram: r.program.path)
+        let name = file.lastPathComponent
+        #expect(try FileManager.default.contentsOfDirectory(atPath: r.env.tmpDir.path) == [name], "the one new file sits in the tmp folder itself")
+        #expect(name.hasPrefix("launch-") && name.hasSuffix(".command"))
+        let plainCharacters = Set("abcdefghijklmnopqrstuvwxyz0123456789-.")
+        #expect(name.allSatisfy(plainCharacters.contains), "\(name)")
+        let o = try loginOutcome(file, r, canary: true)
+        #expect(o.status == 0, "\(o.output)")
+        #expect(!FileOps.entryExists(r.canary), "something in the script ran as a command")
+        // The last check is still handed the slug as it is.
+        #expect(try LoginGateCommand.parse(Array(only(r.gateStarts).words.dropFirst()))?.ref.slug == slug)
+        #expect(try starts(r.toolStarts).count == 1)
+        #expect(!FileOps.entryExists(file), "removed itself")
+    }
+
+    @Test(arguments: [Identity.Tool.claude, .codex], [false, true])
+    func aLoginScriptPassesTheSyntaxCheck(_ tool: Identity.Tool, _ isDefault: Bool) throws {
+        let h = try TestHome()
+        let ordinary = try loginRig(tool, isDefault: isDefault, home: h)
+        let odd = try loginRig(tool, isDefault: isDefault, home: try TestHome(), inside: Hostile.quote.text, slug: Hostile.lineBreak.text,
+                               name: Hostile.doubleQuote.text, folderName: Hostile.substitution.text, argument: Hostile.backtick.text)
+        for r in [ordinary, odd] {
+            let script = try loginFile(r)
+            let check = Process()
+            check.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            check.arguments = ["-f", "-n", script.path]
+            check.environment = ["PATH": "/usr/bin:/bin", "HOME": r.env.home.path, "ZDOTDIR": r.startup.path]
+            check.standardInput = FileHandle.nullDevice
+            let pipe = Pipe()
+            check.standardOutput = pipe
+            check.standardError = pipe
+            try check.run()
+            let said = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            check.waitUntilExit()
+            #expect(check.terminationStatus == 0, "\(said)")
+            #expect(said.isEmpty, "\(said)")
+            // Reading it ran none of it.
+            #expect(FileOps.entryExists(script))
+            try expectNothingStarted(r, "a syntax check")
+        }
+    }
+
+    /// The whole script, line for line, written out here a second time by hand.
+    @Test(arguments: [Identity.Tool.claude, .codex], [false, true])
+    func aLoginScriptIsTheAgreedLinesAndNoOthers(_ tool: Identity.Tool, _ isDefault: Bool) throws {
+        let h = try TestHome()
+        let r = try loginRig(tool, isDefault: isDefault, home: h, name: "It's Work", agreed: .cantTell)
+        #expect(LaunchTests.accountChanged == LoginGateCommand.line(.accountChanged) + "\n", "the line the last check prints for a changed account")
+        let refusal = "{ echo 'Ornetic: this account changed. Nothing was started.'; exit 1; }"
+        let name = variable(tool)
+        var lines = ["#!/bin/zsh -l", "rm -f -- \"$0\"", "[[ \"$HOME\" == " + r.env.home.path.shellQuoted + " ]] || " + refusal]
+        if let folder = r.folder {
+            lines.append("export " + name + "=" + folder.shellQuoted)
+            lines.append("[[ \"$" + name + "\" == " + folder.shellQuoted + " ]] || " + refusal)
+        } else {
+            lines.append("unset " + name)
+            lines.append("[[ -z \"${" + name + "+x}\" ]] || " + refusal)
+        }
+        let gate = LoginGateCommand.arguments(r.launch.ref, cli: r.launch.cli, agreed: .cantTell)
+        #expect(gate.count == 3 && gate.last == "cant-tell")
+        lines.append("printf '\\033]0;%s · %s\\007' " + (tool == .codex ? "'Codex'" : "'Claude'") + " 'It'\\''s Work'")
+        lines.append(r.program.path.shellQuoted + " pdctl 'login-gate' " + gate.map(\.shellQuoted).joined(separator: " ") + " || exit 1")
+        lines.append("exec " + r.launch.cli.realPath.shellQuoted + " " + (tool == .codex ? "'login'" : "'/login'"))
+        #expect(try loginText(r) == lines.joined(separator: "\n") + "\n")
+    }
 }
 
 /// Opens a real Terminal window (opt-in: PD_LAUNCH_TEST=1). The fake `claude` exits right away.
