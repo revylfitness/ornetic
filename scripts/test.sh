@@ -77,6 +77,13 @@ out=$($bin pdctl login-gate 2>&1); rc=$?
 print -r -- "$out"
 if (( rc == 0 )) || [[ "$out" != "Ornetic: this login could not be checked. Nothing was started. Press Log In again in Ornetic." ]]; then failed+=("pdctl login-gate (exit $rc)"); fi
 
+step "link relay with nothing to pass on"
+# The program a login's tool opens its link with is built, and handed nothing it sends nothing, says nothing
+# and still ends as if all went well.
+out=$(.build/debug/OrneticLinkRelay 2>&1); rc=$?
+[[ -n "$out" ]] && print -r -- "$out"
+if (( rc != 0 )) || [[ -n "$out" ]]; then failed+=("link relay (exit $rc)"); fi
+
 step "old sidebar code is gone"
 old=$(grep -rlwE "DriftView|CatalogView|SetsView|LinksView|PluginsView|SecretsView|FindingsView|PlanPreviewSheet|AccountSheet|ToastState|undoLast" Sources/ProfileDeck Sources/ProfileDeckUI 2>/dev/null)
 if [[ -n "$old" ]]; then print -r -- "$old"; failed+=("old code still present"); fi
@@ -117,10 +124,12 @@ out=$(guard_login_no_logging) || { print -r -- "$out"; failed+=("login logging")
 step "login pieces stay in their own files"
 # The lock file's name stands only in the file that takes the lock, the variable that tells a tool how to
 # open a link only in the file that builds a login's environment, and the call that starts a login's tool
-# only in the login's runner.
+# only in the login's runner. No file of the login, and none of the program that passes its link on, names
+# the clipboard.
 out=$(guard_login_lock_name) || { print -r -- "$out"; failed+=("login lock name"); }
 out=$(guard_login_browser_name) || { print -r -- "$out"; failed+=("login link variable"); }
 out=$(guard_login_stream_call) || { print -r -- "$out"; failed+=("login start call"); }
+out=$(guard_login_no_clipboard) || { print -r -- "$out"; failed+=("login clipboard"); }
 
 step "guards catch a seeded line"
 # Each guard in scripts/guards.zsh must fail on a throwaway copy of Sources with one forbidden line added.

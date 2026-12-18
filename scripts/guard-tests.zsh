@@ -578,7 +578,46 @@ failing $g grep 2 $other "$call"
 missing $g Sources
 clean $g
 
-for g in guard_login_argument guard_launcher_quoting guard_login_no_logging guard_login_lock_name guard_login_browser_name guard_login_stream_call; do
+g=guard_login_no_clipboard
+folder=Sources/ProfileDeckUI/AccountLogin/Seeded.swift
+copy='NSPasteboard.general.setString(text, forType: .string)'
+clean $g
+seeded $g "the clipboard in a new file of the login's folder" $folder "$copy"
+seeded $g "the clipboard in a login file of another part of the app" Sources/DeckPresenter/AccountLoginPrompt.swift "$copy"
+seeded $g "the clipboard in a new login file elsewhere" Sources/ProfileKit/CLI/AccountLoginSeeded.swift "$copy"
+seeded $g "the clipboard in a file whose name holds the login's in small letters" Sources/ProfileKit/Core/seeded-accountlogin-parts.swift "$copy"
+seeded $g "the clipboard in a folder whose name holds the login's in other letters" Sources/ProfileKit/OldACCOUNTLOGINParts/Seeded.swift "$copy"
+seeded $g "the clipboard in a folder inside the login's folder" Sources/ProfileDeckUI/AccountLogin/Parts/Seeded.swift "$copy"
+seeded $g "the clipboard in the relay program" Sources/OrneticLinkRelay/main.swift "$copy"
+seeded $g "the clipboard in a new file of the relay program" Sources/OrneticLinkRelay/Seeded.swift "$copy"
+seeded $g "the clipboard in a folder inside the relay program's" Sources/OrneticLinkRelay/Parts/Seeded.swift "$copy"
+seeded $g "the clipboard named only in a comment" $folder '// The link could go to NSPasteboard from here.'
+seeded $g "the clipboard under a name in small letters" $folder 'let board = pasteboard(named: "general")'
+seeded $g "another clipboard" $folder 'UIPasteboard.general.string = text'
+seeded $g "the command that copies" $folder 'let tool = "/usr/bin/pbcopy"'
+seeded $g "the command that pastes" $folder 'let tool = "/usr/bin/pbpaste"'
+seeded $g "the command that copies, in capital letters" $folder 'let tool = "PBCOPY"'
+seeded $g "the clipboard in a login file that is not Swift" Sources/ProfileDeckUI/AccountLogin/seeded.txt 'pbcopy < link'
+harmless $g "the clipboard in a file that is no part of the login" $other "$copy"
+harmless $g "the clipboard once more in the files that use it today" \
+  Sources/ProfileDeckUI/Views/QuickAddView.swift "// $copy" \
+  Sources/ProfileDeckUI/Views/GatewayPage.swift "// $copy" \
+  Sources/ProfileDeckUI/App/UITest.swift "// $copy"
+harmless $g "a line elsewhere that names a login file and the relay program beside the clipboard" $other \
+  "// Sources/ProfileDeckUI/AccountLogin/AccountLoginRunner.swift and Sources/OrneticLinkRelay/main.swift: NSPasteboard, pbcopy"
+harmless $g "files whose names only look like the login's or the relay program's" \
+  Sources/ProfileKit/Core/AccountLogSeeded.swift "$copy" \
+  Sources/ProfileKit/Core/AccountSeededLogin.swift "$copy" \
+  Sources/OrneticLinkRelayOld/Seeded.swift "$copy"
+harmless $g "words in a login file that only look like the clipboard's" $folder \
+  '// Paste board, paste-board, pb copy, pbcop, bpaste and clipboard are other words.'
+failing $g grep 1
+failing $g grep 2
+failing $g grep 2 $folder "$copy"
+missing $g Sources
+clean $g
+
+for g in guard_login_argument guard_launcher_quoting guard_login_no_logging guard_login_lock_name guard_login_browser_name guard_login_stream_call guard_login_no_clipboard; do
   print -r -- "$g: passes when clean, caught ${caught[$g]:-0} seeded cases, passed ${passed[$g]:-0} harmless ones"
 done
 if (( ${#bad} )); then print -rl -- "${bad[@]}"; exit 1; fi

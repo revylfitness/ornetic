@@ -77,6 +77,10 @@ cp "${bin:h}/OrneticPluginSupervisor" "$helpers/OrneticPluginSupervisor"
 if (( dist )); then strip -S -x "$app/Contents/MacOS/ProfileDeck" "$helpers/OrneticPluginSupervisor"; fi
 codesign --force --options runtime "$timestamp" --identifier "$id.plugin-supervisor" --sign "$identity" "$helpers/OrneticPluginSupervisor"
 codesign --verify --strict "$helpers/OrneticPluginSupervisor"
+cp "${bin:h}/OrneticLinkRelay" "$helpers/OrneticLinkRelay"
+if (( dist )); then strip -S -x "$helpers/OrneticLinkRelay"; fi
+codesign --force --options runtime "$timestamp" --identifier "$id.login-relay" --sign "$identity" "$helpers/OrneticLinkRelay"
+codesign --verify --strict "$helpers/OrneticLinkRelay"
 for product in OrneticGateway OrneticGatewaySupervisor OrneticGatewayRehearsal; do
   suffix=worker
   [[ "$product" == OrneticGatewaySupervisor ]] && suffix=supervisor

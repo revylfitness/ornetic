@@ -483,3 +483,20 @@ guard_login_stream_call() {
   print -r -- "$hit"
   return 1
 }
+
+# The login link never goes to the clipboard, so no file of the in-app login may name the clipboard at all:
+# the word "pasteboard" (NSPasteboard and every name built on it) or the commands pbcopy and pbpaste, in any
+# letter case, comments included. In scope are the files the logging guard reads: every file under Sources
+# whose name, or the name of a folder above it, holds "AccountLogin" in any letter case, and everything in
+# Sources/OrneticLinkRelay. Other files keep their use of the clipboard. The first search lists every file
+# that holds such a word and the second keeps the ones in scope, by their paths alone; those are listed.
+guard_login_no_clipboard() {
+  local hit rc
+  hit=$(grep -rliE -- 'pasteboard|pbcopy|pbpaste' Sources 2>&1); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  hit=$(print -r -- "$hit" | grep -iE -- '/[^/]*accountlogin[^/]*(/|$)|^sources/orneticlinkrelay/'); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  [[ -z "$hit" ]] && return 0
+  print -r -- "$hit"
+  return 1
+}

@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [
         .executable(name: "OrneticPluginSupervisor", targets: ["OrneticPluginSupervisor"]),
+        .executable(name: "OrneticLinkRelay", targets: ["OrneticLinkRelay"]),
         .executable(name: "ProfileDeck", targets: ["ProfileDeck"]),
         .library(name: "ProfileKit", targets: ["ProfileKit"]),
         .executable(name: "OrneticGateway", targets: ["OrneticGateway"]),
@@ -20,6 +21,7 @@ let package = Package(
     ],
     targets: [
         .executableTarget(name: "OrneticPluginSupervisor"),
+        .executableTarget(name: "OrneticLinkRelay"),
         .target(name: "CVaporBcrypt"),
         .target(name: "CGatewayCodec", dependencies: [.product(name: "libzstd", package: "zstd")], linkerSettings: [.linkedLibrary("z")]),
         .target(name: "GatewayCore", dependencies: ["CVaporBcrypt", "ProfileKit", .product(name: "Yams", package: "Yams")], linkerSettings: [.linkedFramework("Security"), .linkedLibrary("sqlite3")]),
