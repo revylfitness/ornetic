@@ -9,6 +9,31 @@ public enum KeychainProbe {
         SecItemCopyMatching(query(service: service, account: account) as CFDictionary, nil) == errSecSuccess
     }
 
+    /// What the Keychain said when asked whether an item is there.
+    public enum Lookup: Sendable, Equatable {
+        /// The system answered success.
+        case found
+        /// The system answered exactly "item not found".
+        case notFound
+        /// Any other answer, with the system's status. It says nothing about whether the item is there.
+        case error(OSStatus)
+    }
+
+    /// The three-valued form of `itemExists`, for a caller that must tell "not there" from "couldn't ask".
+    /// It sends the same attributes-only query, so it never prompts and never gets secret data back.
+    public static func lookup(service: String, account: String? = nil) -> Lookup {
+        lookup(status: SecItemCopyMatching(query(service: service, account: account) as CFDictionary, nil))
+    }
+
+    /// How a status reads. Only `errSecItemNotFound` means the item isn't there.
+    static func lookup(status: OSStatus) -> Lookup {
+        switch status {
+        case errSecSuccess: return .found
+        case errSecItemNotFound: return .notFound
+        default: return .error(status)
+        }
+    }
+
     /// The attributes-only query. Codex keeps one item per home under one service, so its account picks the home.
     static func query(service: String, account: String?) -> [String: Any] {
         var q: [String: Any] = [

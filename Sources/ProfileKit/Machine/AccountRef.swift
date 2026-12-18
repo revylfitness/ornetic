@@ -46,3 +46,34 @@ public enum AccountLoginState: String, Hashable, Sendable, Codable, CaseIterable
     /// Every store answered "not there", the settings were read exactly, and nothing above applies.
     case noLogin = "no-login"
 }
+
+/// Which program file a CLI is, and which build.
+///
+/// The hash names the build. The other fields say which file was hashed, so a later check can tell cheaply
+/// whether it is still that file: the path with every link resolved, the device and inode numbers, the size and
+/// the time it was last changed.
+///
+/// A plain value, like `AccountRef`. Reading one from the machine comes with the probe, which never runs the
+/// program to find out.
+public struct CLIIdentity: Hashable, Sendable, Codable {
+    public var realPath: String
+    public var device: UInt64
+    public var inode: UInt64
+    public var size: Int64
+    /// When the file was last changed, in whole seconds and the nanoseconds past them.
+    public var modifiedSeconds: Int64
+    public var modifiedNanoseconds: Int64
+    /// SHA-256 of the whole file, as 64 lower-case hex digits.
+    public var sha256: String
+
+    public init(realPath: String, device: UInt64, inode: UInt64, size: Int64, modifiedSeconds: Int64,
+                modifiedNanoseconds: Int64, sha256: String) {
+        self.realPath = realPath
+        self.device = device
+        self.inode = inode
+        self.size = size
+        self.modifiedSeconds = modifiedSeconds
+        self.modifiedNanoseconds = modifiedNanoseconds
+        self.sha256 = sha256
+    }
+}

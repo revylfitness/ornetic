@@ -3,6 +3,12 @@ import Foundation
 /// Codex's login for one home. This is the only file that names `auth.json`, and it only ever checks whether
 /// that file exists: it never opens it. The keyring login is checked through `KeychainProbe` (attributes only).
 public enum CodexLoginFile {
+    /// The file's name, for a check that must refuse any other file carrying it.
+    public static let fileName = "auth.json"
+
+    /// Where the file would be in a home. Only its existence is ever asked about.
+    public static func url(home: URL) -> URL { home.appendingPathComponent(fileName) }
+
     /// Whether Codex keeps this home's login in a file (`auth.json`, file mode).
     public static func exists(home: URL) -> Bool {
         FileOps.entryExists(home.appendingPathComponent("auth.json"))

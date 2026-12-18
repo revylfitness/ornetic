@@ -43,6 +43,16 @@ public struct Registry: Codable, Sendable, Equatable {
         (try? FileOps.readJSON(Registry.self, from: env.registryFile)) ?? Registry()
     }
 
+    /// The list read exactly, for a login. A missing, unreadable or unparseable file is an error here, never an
+    /// empty list, and so is a list written in a form this build doesn't know.
+    public static func loadStrict(_ env: PDEnvironment) throws -> Registry {
+        let registry = try FileOps.readJSON(Registry.self, from: env.registryFile)
+        guard registry.version == Registry().version else {
+            throw PDError.refused("The list of accounts was written by another version of Ornetic.")
+        }
+        return registry
+    }
+
     public func save(_ env: PDEnvironment) throws { try FileOps.writeJSON(self, to: env.registryFile) }
 
     /// The entry for a folder of one kind (nil path = that tool's default account).
