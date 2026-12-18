@@ -554,7 +554,31 @@ failing $g grep 2 $other 'let name = "BROWSER"'
 missing $g Sources
 clean $g
 
-for g in guard_login_argument guard_launcher_quoting guard_login_no_logging guard_login_lock_name guard_login_browser_name; do
+g=guard_login_stream_call
+own=Sources/ProfileDeckUI/AccountLogin/AccountLoginRunner.swift
+home=Sources/ProfileKit/Core/Subprocess.swift
+call='let child = Subprocess.stream(path, [], environment: [], workingFolder: "/", output: .discarded, errors: .discarded) { _ in }'
+clean $g
+seeded $g "the call in another file" $other "$call"
+seeded $g "the call in another file of the login's own folder" Sources/ProfileDeckUI/AccountLogin/Seeded.swift "$call"
+seeded $g "the call where Claude Code is run" Sources/ProfileKit/CLI/ClaudeCLI.swift "$call"
+seeded $g "the call in a comment in another file" Sources/DeckPresenter/Seeded.swift '// Start it with Subprocess.stream(path) instead.'
+seeded $g "the call in a file of the same name in another folder" Sources/ProfileDeckUI/Model/AccountLoginRunner.swift "$call"
+seeded $g "the call in a file named like the function's own, in another folder" Sources/ProfileKit/CLI/Subprocess.swift "$call"
+seeded $g "a line elsewhere that also names the runner's file" $other "// $own: Subprocess.stream("
+seeded $g "the call in a file whose longer name starts like the runner's" ${own}.orig "$call"
+seeded $g "the call in a file whose longer name starts like the function's own file's" ${home}.orig "$call"
+harmless $g "the call once more in the runner" $own '// Subprocess.stream(, once more.'
+harmless $g "the call named in the file that holds the function" $home '// Subprocess.stream(, named here.'
+harmless $g "the other way to run a program, and the same name on other things" $other \
+  $'let listed = Subprocess.run("/bin/ls", [])\nlet a = feed.stream(1)\nlet b = Feed.stream(2)\nlet c = subprocess.stream(3)\n// Subprocess.stream is named here without a call; Subprocess.streamed( is another name.'
+failing $g grep 1
+failing $g grep 2
+failing $g grep 2 $other "$call"
+missing $g Sources
+clean $g
+
+for g in guard_login_argument guard_launcher_quoting guard_login_no_logging guard_login_lock_name guard_login_browser_name guard_login_stream_call; do
   print -r -- "$g: passes when clean, caught ${caught[$g]:-0} seeded cases, passed ${passed[$g]:-0} harmless ones"
 done
 if (( ${#bad} )); then print -rl -- "${bad[@]}"; exit 1; fi

@@ -468,3 +468,18 @@ guard_login_browser_name() {
   print -r -- "$hit"
   return 1
 }
+
+# A login's command-line tool is started and stopped in one place: Subprocess.stream, which only the login's
+# runner in AccountLoginRunner.swift may call. Any other caller could start a program paused, read what it
+# prints or leave it running without the checks the runner makes first. The search takes the call as fixed
+# text anywhere under Sources, comments included; the file that holds the function may name it too.
+guard_login_stream_call() {
+  local hit rc
+  hit=$(grep -rnF -- 'Subprocess.stream(' Sources 2>&1); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  hit=$(print -r -- "$hit" | grep -v -e '^Sources/ProfileKit/Core/Subprocess[.]swift:' -e '^Sources/ProfileDeckUI/AccountLogin/AccountLoginRunner[.]swift:'); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  [[ -z "$hit" ]] && return 0
+  print -r -- "$hit"
+  return 1
+}

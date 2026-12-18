@@ -109,10 +109,12 @@ step "the login link and code are never logged"
 out=$(guard_login_no_logging) || { print -r -- "$out"; failed+=("login logging"); }
 
 step "login pieces stay in their own files"
-# The lock file's name stands only in the file that takes the lock, and the variable that tells a tool how to
-# open a link only in the file that builds a login's environment.
+# The lock file's name stands only in the file that takes the lock, the variable that tells a tool how to
+# open a link only in the file that builds a login's environment, and the call that starts a login's tool
+# only in the login's runner.
 out=$(guard_login_lock_name) || { print -r -- "$out"; failed+=("login lock name"); }
 out=$(guard_login_browser_name) || { print -r -- "$out"; failed+=("login link variable"); }
+out=$(guard_login_stream_call) || { print -r -- "$out"; failed+=("login start call"); }
 
 step "guards catch a seeded line"
 # Each guard in scripts/guards.zsh must fail on a throwaway copy of Sources with one forbidden line added.
