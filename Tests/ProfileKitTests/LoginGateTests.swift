@@ -407,7 +407,7 @@ import Darwin
 
     /// Both tools, the default account and one beside it, and each of the four states: when all of it is as
     /// agreed the check ends with 0 and prints nothing. It reads the list of accounts and asks the Keychain
-    /// once, about this account's own name.
+    /// about every name this account's login could be under, each time it reads the stores.
     @Test(arguments: [Identity.Tool.claude, .codex], LoginState.allCases)
     func everythingAsAgreedPasses(tool: Identity.Tool, state: LoginState) throws {
         for isDefault in [false, true] {
@@ -415,9 +415,9 @@ import Darwin
             #expect(c.ref.isDefault == isDefault)
             #expect(c.ref.tool == tool)
             try Self.expect(c.m, c.args, nil)
-            let store = try #require(Probe.storeName(c.ref))
-            let key = Machine.key(store.service, store.account)
-            #expect(c.m.asked == [key, key])
+            let keys = Probe.askedNames(c.ref).map { Machine.key($0.service, $0.account) }
+            #expect(!keys.isEmpty)
+            #expect(c.m.asked == keys + keys)
             // A settings file is read only after the list is read once more, to be sure it is nobody's login file.
             #expect(c.m.registryReads == (state == .specialSettings ? 4 : 2))
         }

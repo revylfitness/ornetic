@@ -6,7 +6,8 @@ import Darwin
 
 /// The lock that keeps logins one at a time, the record of a running attempt, and what happens to a record a
 /// crashed copy left behind. Everything runs in temporary folders. Signals go to a list in the test: no real
-/// process is ever signalled, no CLI is run, and no pause really waits.
+/// process is ever signalled, no CLI is run, and no pause really waits. Two tests look at the real process
+/// table; each starts one `/bin/sleep` of its own for that and ends it by its process id.
 @Suite struct AccountLoginLockTests {
     typealias Lock = AccountLoginLock
 
@@ -23,6 +24,8 @@ import Darwin
             case look(pid_t)
             /// The question when a process started.
             case asked(pid_t)
+            /// The question which processes a group has, and what their parents are.
+            case listed(pid_t)
         }
 
         let root: URL
@@ -36,6 +39,8 @@ import Darwin
         var afterLocking: @Sendable () -> Void = {}
         /// Groups that have members.
         var alive: Set<pid_t> = []
+        /// The members each group is listed with. A group that is not named here cannot be listed.
+        var members: [pid_t: [Lock.Member]] = [:]
         var starts: [pid_t: Lock.ProcessStart] = [:]
         /// The signals a group ends on.
         var obeys: Set<Int32> = []
@@ -76,6 +81,12 @@ import Darwin
                         return alive.contains(group)
                     }
                 },
+                groupMembers: { [self] group in
+                    lock.withLock {
+                        noted.append(.listed(group))
+                        return members[group]
+                    }
+                },
                 signalGroup: { [self] group, signal in
                     lock.withLock {
                         noted.append(.signal(group, signal))
@@ -107,6 +118,9 @@ import Darwin
         var signals: [Event] {
             events.filter { if case .signal = $0 { true } else { false } }
         }
+
+        /// What a tool that ended leaves in its group: processes handed to the Mac's first process.
+        static let orphans = [Lock.Member(pid: 4400, parent: 1), Lock.Member(pid: 4401, parent: 1)]
 
         /// The pauses, in thousandths of a second, before and after the hard signal (all "before" when there
         /// was none).
@@ -230,6 +244,46 @@ import Darwin
     }
 
     static func micros(_ date: Date) -> UInt64 { UInt64(date.timeIntervalSince1970 * 1_000_000) }
+
+    /// A child of the test that makes it: `/bin/sleep`, started as the first process of a new group, the way
+    /// Ornetic starts a tool. It is ended once, by its own process id, and no group is ever signalled for it.
+    final class Sleeper {
+        let pid: pid_t
+        private var running = true
+
+        init() throws {
+            var attributes: posix_spawnattr_t?
+            posix_spawnattr_init(&attributes)
+            defer { posix_spawnattr_destroy(&attributes) }
+            posix_spawnattr_setpgroup(&attributes, 0)
+            posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
+            var actions: posix_spawn_file_actions_t?
+            posix_spawn_file_actions_init(&actions)
+            defer { posix_spawn_file_actions_destroy(&actions) }
+            for stream in [Int32(0), 1, 2] {
+                posix_spawn_file_actions_addopen(&actions, stream, "/dev/null", O_RDWR, 0)
+            }
+            let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/sleep"), strdup("120"), nil]
+            let envp: [UnsafeMutablePointer<CChar>?] = [nil]
+            defer { for text in argv { Darwin.free(text) } }
+            var child: pid_t = 0
+            try #require(posix_spawn(&child, "/bin/sleep", &actions, &attributes, argv, envp) == 0)
+            try #require(child > 1)
+            pid = child
+        }
+
+        deinit { end() }
+
+        /// Ends the child and waits for it. Until it has been waited for its id belongs to no other process,
+        /// so the one signal sent here can reach nothing else.
+        func end() {
+            guard running else { return }
+            running = false
+            _ = kill(pid, SIGKILL)
+            var status: Int32 = 0
+            while waitpid(pid, &status, 0) == -1, errno == EINTR {}
+        }
+    }
 
     // MARK: The lock
 
@@ -631,14 +685,14 @@ import Darwin
         let m = try Machine()
         let held = try #require(Lock.take(for: .attempt, m.deps).held)
         #expect(Lock.readRecord(m.deps) == .absent)
-        let record = Lock.Record(tool: .codex, pid: 3, startTime: 2, group: 4, bootTime: 5, created: 6)
+        let record = Lock.Record(tool: .codex, pid: 3, startTime: 2, group: 3, bootTime: 5, created: 6)
         #expect(Lock.save(record, holding: held, m.deps))
         #expect(Lock.readRecord(m.deps) == .record(record))
 
         // Exactly the six values, in one fixed form, and nothing beside the two files.
         let bytes = try Data(contentsOf: m.recordFile)
         #expect(String(decoding: bytes, as: UTF8.self)
-            == #"{"bootTime":5,"created":6,"group":4,"pid":3,"startTime":2,"tool":"codex"}"#)
+            == #"{"bootTime":5,"created":6,"group":3,"pid":3,"startTime":2,"tool":"codex"}"#)
         let fields = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
         #expect(Set(fields.keys) == ["tool", "pid", "startTime", "group", "bootTime", "created"])
         #expect(try m.listing() == ["login-attempt.json", "login.lock"])
@@ -650,7 +704,7 @@ import Darwin
         #expect(st.st_uid == getuid())
 
         // A second save takes the first one's place.
-        let next = Lock.Record(tool: .claude, pid: 30, startTime: 20, group: 40, bootTime: 50, created: 60)
+        let next = Lock.Record(tool: .claude, pid: 30, startTime: 20, group: 30, bootTime: 50, created: 60)
         #expect(Lock.save(next, holding: held, m.deps))
         #expect(Lock.readRecord(m.deps) == .record(next))
         #expect(try m.listing() == ["login-attempt.json", "login.lock"])
@@ -704,13 +758,20 @@ import Darwin
         let m = try Machine()
         let held = try #require(Lock.take(for: .attempt, m.deps).held)
 
-        // A record Ornetic never makes.
+        // A record Ornetic never makes: an id that reaches too far, a group that is not the tool's own process
+        // id, a time of zero, a tool with no login inside Ornetic, and the caller's own group.
         let unsound = [m.record(pid: 1), m.record(pid: 0), m.record(pid: -7), m.record(group: 1), m.record(group: 0),
-                       m.record(group: -7), m.record(start: 0), m.record(boot: 0), m.record(tool: .antigravity),
-                       m.record(group: m.ownGroup)]
+                       m.record(group: -7), m.record(pid: 1, group: 1), m.record(pid: 0, group: 0),
+                       m.record(pid: -7, group: -7), m.record(group: 4322), m.record(group: 4320),
+                       m.record(pid: 5000), m.record(start: 0), m.record(boot: 0), m.record(tool: .antigravity),
+                       m.record(group: m.ownGroup), m.record(pid: m.ownGroup, group: m.ownGroup)]
         for record in unsound {
             #expect(!Lock.save(record, holding: held, m.deps), "\(record)")
         }
+        #expect(try m.listing() == ["login.lock"])
+        // The same values with the two ids alike are saved.
+        #expect(Lock.save(m.record(pid: 4322, group: 4322), holding: held, m.deps))
+        #expect(Lock.removeRecord(holding: held, m.deps))
         #expect(try m.listing() == ["login.lock"])
 
         // A hold on another data folder's lock.
@@ -791,6 +852,12 @@ import Darwin
             ("group 1", try Self.form(m.record(group: 1))),
             ("group 0", try Self.form(m.record(group: 0))),
             ("a negative group", try Self.form(m.record(group: -4321))),
+            ("process id and group 1", try Self.form(m.record(pid: 1, group: 1))),
+            ("process id and group 0", try Self.form(m.record(pid: 0, group: 0))),
+            ("a negative process id and group", try Self.form(m.record(pid: -4321, group: -4321))),
+            ("a group one above the process id", try Self.form(m.record(group: 4322))),
+            ("a group one below the process id", try Self.form(m.record(group: 4320))),
+            ("a process id that is not the group", try Self.form(m.record(pid: 5000))),
             ("no start time", try Self.form(m.record(start: 0))),
             ("no boot time", try Self.form(m.record(boot: 0))),
             ("a tool with no login inside Ornetic", try Self.form(m.record(tool: .antigravity))),
@@ -855,18 +922,22 @@ import Darwin
         let m = try Machine()
         m.boot = Lock.Boot(mark: 900, earliest: 800)
         m.starts = [611: .at(12_345)]
-        #expect(Lock.record(tool: .codex, pid: 611, group: 612, m.deps)
-            == Lock.Record(tool: .codex, pid: 611, startTime: 12_345, group: 612, bootTime: 900,
+        #expect(Lock.record(tool: .codex, pid: 611, group: 611, m.deps)
+            == Lock.Record(tool: .codex, pid: 611, startTime: 12_345, group: 611, bootTime: 900,
                            created: 1_800_000_000_000_000))
         // Without the tool's start time or the Mac's, there is no record to save.
-        #expect(Lock.record(tool: .codex, pid: 999, group: 612, m.deps) == nil)
+        #expect(Lock.record(tool: .codex, pid: 999, group: 999, m.deps) == nil)
         m.starts = [611: .unknown]
-        #expect(Lock.record(tool: .codex, pid: 611, group: 612, m.deps) == nil)
+        #expect(Lock.record(tool: .codex, pid: 611, group: 611, m.deps) == nil)
         m.starts = [611: .at(12_345)]
-        #expect(Lock.record(tool: .codex, pid: 611, group: 1, m.deps) == nil)
-        #expect(Lock.record(tool: .antigravity, pid: 611, group: 612, m.deps) == nil)
+        // A tool that is not the first process of its own group is not one Ornetic started.
+        for group in [Int32(612), 610, 1, 0, -611] {
+            #expect(Lock.record(tool: .codex, pid: 611, group: group, m.deps) == nil, "group \(group)")
+        }
+        #expect(Lock.record(tool: .antigravity, pid: 611, group: 611, m.deps) == nil)
+        #expect(Lock.record(tool: .codex, pid: 611, group: 611, m.deps) != nil)
         m.boot = nil
-        #expect(Lock.record(tool: .codex, pid: 611, group: 612, m.deps) == nil)
+        #expect(Lock.record(tool: .codex, pid: 611, group: 611, m.deps) == nil)
         #expect(m.signals.isEmpty)
     }
 
@@ -914,14 +985,21 @@ import Darwin
     }
 
     @Test func ruleThreeTheToolThatStillRunsIsAskedToStop() throws {
-        let m = try Machine()
-        m.alive = [5000]
-        m.starts = [4321: .at(1_111)]
-        m.obeys = [SIGTERM]
-        try m.leave(m.record(group: 5000))
-        #expect(Self.label(Lock.take(for: .decision, m.deps)) == "taken")
-        #expect(m.events == [.look(5000), .asked(4321), .signal(5000, SIGTERM), .look(5000)])
-        #expect(try m.listing() == ["login.lock"])
+        // The tool is known by its start time, so its group is stopped without a look at the other members:
+        // even a list that cannot be read, or one with a parent outside the group, changes nothing here.
+        let lists: [[Lock.Member]?] = [nil, [], Machine.orphans, [Lock.Member(pid: 4321, parent: 77)]]
+        for list in lists {
+            let m = try Machine()
+            m.alive = [4321]
+            m.starts = [4321: .at(1_111)]
+            m.obeys = [SIGTERM]
+            m.members = list.map { [4321: $0] } ?? [:]
+            try m.leave(m.record())
+            #expect(Self.label(Lock.take(for: .decision, m.deps)) == "taken", "\(String(describing: list))")
+            #expect(m.events == [.look(4321), .asked(4321), .signal(4321, SIGTERM), .look(4321)],
+                    "\(String(describing: list))")
+            #expect(try m.listing() == ["login.lock"], "\(String(describing: list))")
+        }
     }
 
     @Test func ruleThreeAGroupThatTakesAWhileIsWaitedForAndNotKilled() throws {
@@ -1016,35 +1094,209 @@ import Darwin
     }
 
     @Test func ruleFiveWhatTheToolLeftBehindIsStopped() throws {
+        // The tool is gone, and every process left in its group has been handed to the Mac's first process.
         let m = try Machine()
-        m.alive = [5000]
+        m.alive = [4321]
+        m.members = [4321: Machine.orphans]
         m.obeys = [SIGTERM]
-        try m.leave(m.record(group: 5000))
+        try m.leave(m.record())
         #expect(Self.label(Lock.take(for: .decision, m.deps)) == "taken")
-        #expect(m.events == [.look(5000), .asked(4321), .signal(5000, SIGTERM), .look(5000)])
+        // The members are listed once, before the first signal.
+        #expect(m.events == [.look(4321), .asked(4321), .listed(4321), .signal(4321, SIGTERM), .look(4321)])
         #expect(try m.listing() == ["login.lock"])
 
         let hard = try Machine()
-        hard.alive = [5000]
+        hard.alive = [4321]
+        hard.members = [4321: Machine.orphans]
         hard.obeys = [SIGKILL]
-        try hard.leave(hard.record(group: 5000))
+        try hard.leave(hard.record())
         #expect(Self.label(Lock.take(for: .decision, hard.deps)) == "taken")
-        #expect(hard.signals == [.signal(5000, SIGTERM), .signal(5000, SIGKILL)])
+        #expect(hard.signals == [.signal(4321, SIGTERM), .signal(4321, SIGKILL)])
+        #expect(hard.events.filter { $0 == .listed(4321) }.count == 1)
+        #expect(hard.events.prefix(3) == [.look(4321), .asked(4321), .listed(4321)])
         #expect(hard.waited.beforeKill == 2000)
         #expect(hard.waited.afterKill == 0)
         #expect(try hard.listing() == ["login.lock"])
+
+        // One process alone, handed to the first process.
+        let single = try Machine()
+        single.alive = [4321]
+        single.members = [4321: [Lock.Member(pid: 4400, parent: 1)]]
+        single.obeys = [SIGTERM]
+        try single.leave(single.record())
+        #expect(Self.label(Lock.take(for: .decision, single.deps)) == "taken")
+        #expect(single.signals == [.signal(4321, SIGTERM)])
+        #expect(try single.listing() == ["login.lock"])
+    }
+
+    @Test func ruleFiveAChainOfLeftoversIsStopped() throws {
+        // A member's parent may be another member, as long as the chain ends at the Mac's first process.
+        let chains: [[Lock.Member]] = [
+            [Lock.Member(pid: 4400, parent: 1), Lock.Member(pid: 4401, parent: 4400)],
+            [Lock.Member(pid: 4401, parent: 4400), Lock.Member(pid: 4400, parent: 1)],
+            [Lock.Member(pid: 4400, parent: 1), Lock.Member(pid: 4401, parent: 4400),
+             Lock.Member(pid: 4402, parent: 4401), Lock.Member(pid: 4403, parent: 4400),
+             Lock.Member(pid: 4404, parent: 1)],
+        ]
+        for chain in chains {
+            let m = try Machine()
+            m.alive = [4321]
+            m.members = [4321: chain]
+            m.obeys = [SIGKILL]
+            try m.leave(m.record())
+            #expect(Self.label(Lock.take(for: .decision, m.deps)) == "taken", "\(chain)")
+            #expect(m.signals == [.signal(4321, SIGTERM), .signal(4321, SIGKILL)], "\(chain)")
+            #expect(try m.listing() == ["login.lock"], "\(chain)")
+        }
+    }
+
+    @Test func ruleFiveAGroupWithAParentOutsideItIsNeverSignalled() throws {
+        // A member whose parent is neither the Mac's first process nor another member was started by something
+        // that still runs. The group took the id after the tool's own group had ended, and it is left alone.
+        let own = getpid()
+        let groups: [(String, [Lock.Member])] = [
+            ("one member of a running parent", [Lock.Member(pid: 4400, parent: 900)]),
+            ("the first of two", [Lock.Member(pid: 4400, parent: 900), Lock.Member(pid: 4401, parent: 1)]),
+            ("the last of three", [Lock.Member(pid: 4400, parent: 1), Lock.Member(pid: 4401, parent: 4400),
+                                   Lock.Member(pid: 4402, parent: 900)]),
+            ("the one in the middle", [Lock.Member(pid: 4400, parent: 1), Lock.Member(pid: 4401, parent: 900),
+                                       Lock.Member(pid: 4402, parent: 4401)]),
+            ("every member", [Lock.Member(pid: 4400, parent: 900), Lock.Member(pid: 4401, parent: 901)]),
+            ("a child of the group's old id, which no process has", [Lock.Member(pid: 4400, parent: 4321)]),
+            ("a child of this very process", [Lock.Member(pid: 4400, parent: own), Lock.Member(pid: 4401, parent: 1)]),
+            ("a parent of 0", [Lock.Member(pid: 4400, parent: 0), Lock.Member(pid: 4401, parent: 1)]),
+            ("a parent below 0", [Lock.Member(pid: 4400, parent: -1)]),
+            ("a parent of 2", [Lock.Member(pid: 4400, parent: 2)]),
+        ]
+        for (name, members) in groups {
+            let m = try Machine()
+            m.alive = [4321]
+            m.members = [4321: members]
+            m.obeys = [SIGTERM, SIGKILL]
+            let bytes = try m.leave(m.record())
+            #expect(Self.label(Lock.take(for: .decision, m.deps)) == "leftover process", "\(name)")
+            // Not one signal, no waiting, and the record and the group are as they were.
+            #expect(m.events == [.look(4321), .asked(4321), .listed(4321)], "\(name)")
+            #expect(m.signals.isEmpty, "\(name)")
+            #expect(m.alive == [4321], "\(name)")
+            #expect(try Data(contentsOf: m.recordFile) == bytes, "\(name)")
+            #expect(try m.listing() == ["login-attempt.json", "login.lock"], "\(name)")
+            #expect(Self.free(m.lockFile), "\(name)")
+            // The next press finds the same and does the same.
+            #expect(Self.label(Lock.take(for: .removal, m.deps)) == "leftover process", "\(name)")
+            #expect(m.signals.isEmpty, "\(name)")
+            #expect(try Data(contentsOf: m.recordFile) == bytes, "\(name)")
+        }
+    }
+
+    @Test func ruleFiveAListThatCannotBeReadSignalsNothing() throws {
+        let m = try Machine()
+        m.alive = [4321]
+        m.obeys = [SIGTERM, SIGKILL]
+        // Another group can be listed; the record's own cannot.
+        m.members = [4322: Machine.orphans]
+        let bytes = try m.leave(m.record())
+        #expect(Self.label(Lock.take(for: .decision, m.deps)) == "failed")
+        #expect(m.events == [.look(4321), .asked(4321), .listed(4321)])
+        #expect(m.signals.isEmpty)
+        #expect(m.alive == [4321])
+        #expect(try Data(contentsOf: m.recordFile) == bytes)
+        #expect(try m.listing() == ["login-attempt.json", "login.lock"])
+        #expect(Self.free(m.lockFile))
+
+        // A caller that hands over no way to list a group gets the same answer.
+        var plain = Lock.Dependencies(
+            dataFolder: m.data, owner: getuid(), ownGroup: getpgrp(),
+            boot: { Lock.Boot(mark: 5_000_000, earliest: 4_000_000) },
+            processStart: { _ in .noProcess }, groupHasMembers: { _ in true },
+            signalGroup: m.deps.signalGroup, pause: { _ in }, now: { 0 })
+        #expect(plain.groupMembers(4321) == nil)
+        #expect(Self.label(Lock.take(for: .decision, plain)) == "failed")
+        #expect(m.signals.isEmpty)
+        #expect(try Data(contentsOf: m.recordFile) == bytes)
+        // With a list handed over, the same caller stops the group: the list alone held it back.
+        plain.groupMembers = { _ in Machine.orphans }
+        #expect(Self.label(Lock.take(for: .decision, plain)) == "leftover process")
+        #expect(m.signals == [.signal(4321, SIGTERM), .signal(4321, SIGKILL)])
+    }
+
+    @Test func ruleFiveAGroupThatHasGoneMeanwhileIsCleared() throws {
+        // The group had members at the first look and has none when they are listed: it ended in between.
+        let m = try Machine()
+        m.alive = [4321]
+        m.members = [4321: []]
+        m.obeys = [SIGTERM, SIGKILL]
+        try m.leave(m.record())
+        #expect(Self.label(Lock.take(for: .decision, m.deps)) == "taken")
+        #expect(m.events == [.look(4321), .asked(4321), .listed(4321)])
+        #expect(m.signals.isEmpty)
+        #expect(try m.listing() == ["login.lock"])
     }
 
     @Test func ruleFiveAStopThatCannotBeConfirmedKeepsTheRecord() throws {
         let m = try Machine()
-        m.alive = [5000]
-        let bytes = try m.leave(m.record(group: 5000))
+        m.alive = [4321]
+        m.members = [4321: Machine.orphans]
+        let bytes = try m.leave(m.record())
         #expect(Self.label(Lock.take(for: .decision, m.deps)) == "leftover process")
-        #expect(m.signals == [.signal(5000, SIGTERM), .signal(5000, SIGKILL)])
+        #expect(m.signals == [.signal(4321, SIGTERM), .signal(4321, SIGKILL)])
         #expect(m.waited.beforeKill == 2000)
         #expect(m.waited.afterKill == 1000)
         #expect(try Data(contentsOf: m.recordFile) == bytes)
         #expect(Self.free(m.lockFile))
+    }
+
+    @Test func aRecordWhoseGroupIsNotItsProcessIdIsTreatedAsUnreadable() throws {
+        // Ornetic starts a tool as the first process of a new group, so a record of its own names one number
+        // twice. A record that names two was not saved by it, however well it is formed: nothing it names is
+        // asked about or signalled. It stays when it was written since the Mac started and goes when it was
+        // written before.
+        let now = Date()
+        let boot = Self.micros(now.addingTimeInterval(-3600))
+        let pairs: [(pid: Int32, group: Int32)] = [(4321, 5000), (5000, 4321), (4321, 4322), (4321, 4320)]
+        for (pid, group) in pairs {
+            let name = "process \(pid), group \(group)"
+            // Everything else says "a tool that still runs" for one id and "leftovers" for the other.
+            let prepare: (Machine) -> Void = { m in
+                m.boot = Lock.Boot(mark: boot, earliest: boot)
+                m.alive = [pid, group]
+                m.starts = [pid: .at(1_111)]
+                m.members = [pid: Machine.orphans, group: Machine.orphans]
+                m.obeys = [SIGTERM, SIGKILL]
+            }
+
+            let since = try Machine()
+            prepare(since)
+            let bytes = try since.leave(since.record(pid: pid, group: group))
+            #expect(Lock.readRecord(since.deps) == .unreadable, "\(name)")
+            #expect(Self.label(Lock.take(for: .decision, since.deps)) == "damaged record", "\(name)")
+            #expect(since.events.isEmpty, "\(name)")
+            #expect(try Data(contentsOf: since.recordFile) == bytes, "\(name)")
+            #expect(try since.listing() == ["login-attempt.json", "login.lock"], "\(name)")
+            #expect(Self.free(since.lockFile), "\(name)")
+            #expect(Self.label(Lock.take(for: .removal, since.deps)) == "damaged record", "\(name)")
+            #expect(try Data(contentsOf: since.recordFile) == bytes, "\(name)")
+
+            let before = try Machine()
+            prepare(before)
+            try before.leave(before.record(pid: pid, group: group))
+            try before.recordWritten(now.addingTimeInterval(-7200))
+            #expect(Lock.readRecord(before.deps) == .unreadable, "\(name)")
+            #expect(Self.label(Lock.take(for: .decision, before.deps)) == "taken", "\(name)")
+            #expect(before.events.isEmpty, "\(name)")
+            #expect(try before.listing() == ["login.lock"], "\(name)")
+        }
+
+        // The same record with the two ids alike is read, and its tool is stopped.
+        let alike = try Machine()
+        alike.boot = Lock.Boot(mark: boot, earliest: boot)
+        alike.alive = [4321]
+        alike.starts = [4321: .at(1_111)]
+        alike.obeys = [SIGTERM]
+        try alike.leave(alike.record())
+        #expect(Lock.readRecord(alike.deps) == .record(alike.record()))
+        #expect(Self.label(Lock.take(for: .decision, alike.deps)) == "taken")
+        #expect(alike.signals == [.signal(4321, SIGTERM)])
     }
 
     @Test func ruleSixAnUnreadableRecordWrittenSinceBootStaysHoweverOldItIs() throws {
@@ -1274,28 +1526,37 @@ import Darwin
     @Test func aGroupThatMustNeverBeSignalledNeverIs() throws {
         // Group 0 would mean the caller's own group, group 1 and below every process of the user. Such a
         // record was never saved by Ornetic, so it counts as damaged.
+        // That holds whether the record names the tool's process under the same id or under another.
         for group in [Int32(0), 1, -1, -4321] {
-            let m = try Machine()
-            m.alive = [group, 4321]
-            m.starts = [4321: .at(1_111)]
-            m.obeys = [SIGTERM, SIGKILL]
-            let bytes = try m.leave(m.record(group: group))
-            #expect(Self.label(Lock.take(for: .decision, m.deps)) == "damaged record", "group \(group)")
-            #expect(m.events.isEmpty, "group \(group)")
-            #expect(try Data(contentsOf: m.recordFile) == bytes, "group \(group)")
+            for pid in [group, 4321] {
+                let m = try Machine()
+                m.alive = [group, 4321]
+                m.starts = [pid: .at(1_111)]
+                m.members = [group: Machine.orphans, 4321: Machine.orphans]
+                m.obeys = [SIGTERM, SIGKILL]
+                let bytes = try m.leave(m.record(pid: pid, group: group))
+                #expect(Self.label(Lock.take(for: .decision, m.deps)) == "damaged record", "\(pid) in \(group)")
+                #expect(m.events.isEmpty, "\(pid) in \(group)")
+                #expect(try Data(contentsOf: m.recordFile) == bytes, "\(pid) in \(group)")
+            }
         }
 
-        // The test's own group, with the tool "still running" and with only "leftovers".
+        // The test's own group, with the tool "still running" and with only "leftovers". The record is one
+        // Ornetic could have saved, so it is read; the group is what stops the signal.
         let own = getpgrp()
         for running in [true, false] {
             let m = try Machine()
             #expect(m.ownGroup == own)
             m.alive = [own]
-            m.starts = running ? [4321: .at(1_111)] : [:]
+            m.starts = running ? [own: .at(1_111)] : [:]
+            m.members = [own: Machine.orphans]
             m.obeys = [SIGTERM, SIGKILL]
-            let bytes = try m.leave(m.record(group: own))
+            let bytes = try m.leave(m.record(pid: own, group: own))
+            #expect(Lock.readRecord(m.deps) == .record(m.record(pid: own, group: own)), "running \(running)")
             #expect(Self.label(Lock.take(for: .decision, m.deps)) == "damaged record", "running \(running)")
             #expect(m.signals.isEmpty, "running \(running)")
+            #expect(m.events == (running ? [.look(own), .asked(own)] : [.look(own), .asked(own), .listed(own)]),
+                    "running \(running)")
             #expect(try Data(contentsOf: m.recordFile) == bytes, "running \(running)")
             #expect(Self.free(m.lockFile), "running \(running)")
         }
@@ -1303,8 +1564,8 @@ import Darwin
         // Where no signal is called for, such a record is cleared like any other.
         let reused = try Machine()
         reused.alive = [own]
-        reused.starts = [4321: .at(2_222)]
-        try reused.leave(reused.record(group: own))
+        reused.starts = [own: .at(2_222)]
+        try reused.leave(reused.record(pid: own, group: own))
         #expect(Self.label(Lock.take(for: .decision, reused.deps)) == "taken")
         #expect(reused.signals.isEmpty)
         #expect(try reused.listing() == ["login.lock"])
@@ -1380,6 +1641,29 @@ import Darwin
         #expect(Lock.tableStart(-1) == .unknown)
     }
 
+    @Test func theProcessTableListsAGroupsMembersWithTheirParents() throws {
+        // Only looking. The one process this test ends is the child it starts here.
+        let child = try Sleeper()
+        #expect(getpgid(child.pid) == child.pid)
+        #expect(child.pid != getpgrp())
+        #expect(Lock.tableMembers(child.pid) == [Lock.Member(pid: child.pid, parent: getpid())])
+        #expect(Lock.tableMembers(child.pid) == [Lock.Member(pid: child.pid, parent: getpid())])
+        // This test's own group lists this very process, with its real parent.
+        let mine = try #require(Lock.tableMembers(getpgrp()))
+        #expect(mine.filter { $0.pid == getpid() } == [Lock.Member(pid: getpid(), parent: getppid())])
+        #expect(!mine.contains { $0.pid == child.pid })
+        #expect(Set(mine.map(\.pid)).count == mine.count)
+        // No group can have this id: the list is read, and it is empty.
+        #expect(Lock.tableMembers(99_999_999) == [])
+        // A group id that no tool of Ornetic's can have is not listed at all.
+        for group in [Int32(1), 0, -1, -4321] {
+            #expect(Lock.tableMembers(group) == nil, "group \(group)")
+        }
+        // Once the child has ended and been waited for, its group has no member.
+        child.end()
+        #expect(Lock.tableMembers(child.pid) == [])
+    }
+
     @Test func theMacsStartIsReadTheSameWayEveryTime() throws {
         let boot = try #require(Lock.liveBoot())
         #expect(Lock.liveBoot() == boot)
@@ -1397,7 +1681,10 @@ import Darwin
     @Test func theLiveMachineIsWiredToTheAppsOwnFolderAndLimits() throws {
         let m = try Machine()
         let env = PDEnvironment(home: m.root.appendingPathComponent("home"), appSupport: m.data)
-        let live = Lock.Dependencies.live(env)
+        var live = Lock.Dependencies.live(env)
+        // The real sender is taken out before anything else is done: whatever this test asks for, a signal
+        // can only reach the list of the temporary machine.
+        live.signalGroup = m.deps.signalGroup
         #expect(live.dataFolder == m.data)
         #expect(live.owner == getuid())
         #expect(live.ownGroup == getpgrp())
@@ -1424,15 +1711,30 @@ import Darwin
         live.pause(-5)
         #expect(DispatchTime.now().uptimeNanoseconds - before >= 15_000_000)
 
-        // The real pieces together, on a temporary folder: take, save, read, clear.
+        // The real pieces together, on a temporary folder: take, save, read, clear. The record names a child
+        // this test started in a group of its own, as a tool is started, and no other process or group.
+        let tool = try Sleeper()
+        #expect(live.groupHasMembers(tool.pid))
+        #expect(live.groupMembers(tool.pid) == [Lock.Member(pid: tool.pid, parent: getpid())])
+        #expect(live.groupMembers(99_999_999) == [])
         let held = try #require(Lock.take(for: .decision, live).held)
         #expect(held.turnIntoAttempt())
-        let record = try #require(Lock.record(tool: .claude, pid: getpid(), group: getpgrp() + 1, live))
-        #expect(record.startTime == Subprocess.startTime(getpid()))
+        let record = try #require(Lock.record(tool: .claude, pid: tool.pid, group: tool.pid, live))
+        #expect(record.pid == tool.pid)
+        #expect(record.group == tool.pid)
+        #expect(record.startTime == Subprocess.startTime(tool.pid))
         #expect(record.bootTime == Lock.liveBoot()?.mark)
+        // A group that is not the tool's own, or the test's own group, gives no record to save.
+        #expect(Lock.record(tool: .claude, pid: tool.pid, group: tool.pid + 1, live) == nil)
+        #expect(Lock.record(tool: .claude, pid: getpid(), group: tool.pid, live) == nil)
         #expect(Lock.save(record, holding: held, live))
         #expect(Lock.readRecord(live) == .record(record))
         #expect(Lock.removeRecord(holding: held, live))
         #expect(try m.listing() == ["login.lock"])
+        // Nothing was signalled through the lock's sender, and the child is ended by its own id alone.
+        #expect(m.signals.isEmpty)
+        #expect(m.events.isEmpty)
+        tool.end()
+        #expect(!live.groupHasMembers(tool.pid))
     }
 }

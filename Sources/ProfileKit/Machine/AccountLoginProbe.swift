@@ -78,6 +78,11 @@ public enum AccountLoginProbe {
 
         /// The policy locations outside an account folder. For Codex these are the system and policy layers
         /// its loader reads on a Mac; the ones inside the folder are looked for with the settings.
+        ///
+        /// For Claude Code the last one is the folder of Anthropic profiles in your home folder. It is one
+        /// folder for the whole Mac, whichever account folder Claude Code is started with, so a login kept
+        /// there belongs to no single account: while it exists, an account without a login of its own reads
+        /// "special settings" and not "no login".
         public static func policyLocations(_ env: PDEnvironment) -> [Identity.Tool: [URL]] {
             let managed = URL(fileURLWithPath: "/Library/Managed Preferences")
             let mine = managed.appendingPathComponent(NSUserName())
@@ -87,6 +92,7 @@ public enum AccountLoginProbe {
                     managed.appendingPathComponent("com.anthropic.claudecode.plist"),
                     mine.appendingPathComponent("com.anthropic.claudecode.plist"),
                     URL(fileURLWithPath: "/Library/Application Support/ClaudeCode"),
+                    env.home.appendingPathComponent(".config/anthropic"),
                 ],
                 .codex: [
                     env.codexSystemConfig,
@@ -284,7 +290,7 @@ public enum AccountLoginProbe {
     static func storeName(tool: Identity.Tool, isDefault: Bool, startPath: String, realPath: String) -> StoreName? {
         switch tool {
         case .claude:
-            let base = "Claude Code-credentials"
+            let base = claudeBases[0]
             if isDefault { return StoreName(service: base, account: nil) }
             return StoreName(service: base + "-" + String(Hashing.sha256Hex(startPath).prefix(8)), account: nil)
         case .codex:
@@ -298,17 +304,66 @@ public enum AccountLoginProbe {
     /// spelling of the same folder path would give. `/private/var/x` and `/var/x` are one folder, and which
     /// of the two the standard form picks depends on whether the folder exists. `realPath` is nil for a
     /// folder that is missing.
+    ///
+    /// For Claude Code each spelling also counts in its composed and its decomposed Unicode form, because
+    /// those are forms the Keychain is asked under (`askedNames`): two accounts whose folder paths differ
+    /// only in that form would otherwise be asked about under each other's name.
+    ///
+    /// The spellings are kept in a list and never in a set of texts. Swift calls two texts equal when they
+    /// differ only in Unicode form, so a set would keep one of them, while their hashes, taken from the
+    /// bytes, differ.
     static func storeNames(tool: Identity.Tool, isDefault: Bool, recordedPath: String, realPath: String?) -> Set<StoreName> {
-        var paths: Set<String> = [recordedPath, startPath(recordedPath)]
-        if let realPath { paths.insert(realPath) }
-        for path in Array(paths) {
+        var spellings = [recordedPath, startPath(recordedPath)]
+        if let realPath { spellings.append(realPath) }
+        for path in spellings {
             if path.hasPrefix("/private/") {
-                paths.insert(String(path.dropFirst("/private".count)))
+                spellings.append(String(path.dropFirst("/private".count)))
             } else if path.hasPrefix("/") {
-                paths.insert("/private" + path)
+                spellings.append("/private" + path)
             }
         }
-        return Set(paths.compactMap { storeName(tool: tool, isDefault: isDefault, startPath: $0, realPath: $0) })
+        if tool == .claude { spellings = spellings.flatMap(unicodeForms) }
+        return Set(spellings.compactMap { storeName(tool: tool, isDefault: isDefault, startPath: $0, realPath: $0) })
+    }
+
+    /// A path as it is, in its composed Unicode form and in its decomposed one, in that order. For a path of
+    /// plain letters the three are the same bytes. They are a list because Swift calls them equal texts.
+    static func unicodeForms(_ path: String) -> [String] {
+        [path, path.precomposedStringWithCanonicalMapping, path.decomposedStringWithCanonicalMapping]
+    }
+
+    /// The two names Claude Code may keep a login under before the folder's hash is added. The first is the
+    /// one its login with a Claude account is known to use. The second is the same name without its ending,
+    /// which a login with an API key may use.
+    static let claudeBases = ["Claude Code-credentials", "Claude Code"]
+
+    /// Every Keychain name Ornetic asks about for an account, in the order it asks them. The first is
+    /// `storeName(_:)`, the name a login is known to go under.
+    ///
+    /// Codex has one name. Claude Code has more, because two things about its naming were not measured:
+    /// whether a login with an API key goes under the name without `-credentials`, and whether the folder
+    /// path is brought to one Unicode form before it is hashed. So both names are asked, and for an account
+    /// other than the default one each of them with the hash of the start path as it is, of its composed
+    /// form and of its decomposed form. A name that comes out twice is asked once.
+    public static func askedNames(_ ref: AccountRef) -> [StoreName] {
+        switch ref.tool {
+        case .claude:
+            let hashes = ref.isDefault ? [] : unicodeForms(startPath(ref.recordedPath)).map {
+                String(Hashing.sha256Hex($0).prefix(8))
+            }
+            var names: [StoreName] = []
+            for base in claudeBases {
+                let services = ref.isDefault ? [base] : hashes.map { base + "-" + $0 }
+                for service in services {
+                    let name = StoreName(service: service, account: nil)
+                    // Service names are plain letters and digits here, so equal ones are equal bytes.
+                    if !names.contains(name) { names.append(name) }
+                }
+            }
+            return names
+        case .codex, .antigravity:
+            return storeName(ref).map { [$0] } ?? []
+        }
     }
 
     // MARK: Stores
@@ -320,14 +375,21 @@ public enum AccountLoginProbe {
         case cantTell = "cant-tell"
     }
 
-    /// The account's Keychain entry. Only the system's exact "item not found" is "not there".
+    /// The account's Keychain entry, asked about under every name in `askedNames`. An entry under any of
+    /// them is "there", and no further name is asked. Only the system's exact "item not found" for every
+    /// name is "not there": one name that could not be asked about makes the answer "can't tell".
     public static func keychainEntry(_ ref: AccountRef, _ deps: Dependencies) -> Answer {
-        guard let name = storeName(ref) else { return .cantTell }
-        switch deps.keychain(name.service, name.account) {
-        case .found: return .there
-        case .notFound: return .notThere
-        case .error: return .cantTell
+        let names = askedNames(ref)
+        guard !names.isEmpty else { return .cantTell }
+        var failed = false
+        for name in names {
+            switch deps.keychain(name.service, name.account) {
+            case .found: return .there
+            case .notFound: break
+            case .error: failed = true
+            }
         }
+        return failed ? .cantTell : .notThere
     }
 
     /// The account's login file, asked about by name inside the folder and never opened. "Not there" is

@@ -266,10 +266,90 @@ import CryptoKit
         let ref = Self.ref(.codex, isDefault: true)
         let standIn = try #require(Self.build(ref)).values
         for name in Self.copied.keys {
-            let values = try #require(Self.build(ref, parent: [name: "only-\(name)"])).values
-            #expect(values[name] == "only-\(name)", "\(name)")
+            // The two that are paths are full paths here, or they would not be taken at all.
+            let only = Self.paths.contains(name) ? "/only-\(name)" : "only-\(name)"
+            let values = try #require(Self.build(ref, parent: [name: only])).values
+            #expect(values[name] == only, "\(name)")
+            #expect(values[name] != standIn[name], "\(name)")
             for other in Self.copied.keys where other != name {
                 #expect(values[other] == standIn[other], "\(name): \(other)")
+            }
+        }
+    }
+
+    // MARK: The two values that are paths
+
+    /// The two of the five copied values that name a place.
+    static let paths: Set<String> = ["TMPDIR", "SHELL"]
+    /// Texts that are not a full path: each means another place in every folder the tool works in.
+    static let relativePaths = ["tmp", "./tmp", "../tmp", "~/tmp", "var/folders/ab/T/", " /tmp", "bin/zsh", "zsh", "."]
+
+    @Test func aRelativeFolderForShortLivedFilesIsNotTaken() throws {
+        for item in Self.cases {
+            for relative in Self.relativePaths {
+                var parent = Self.copied
+                parent["TMPDIR"] = relative
+                let values = try #require(Self.build(item.ref, parent: parent, relay: item.relay),
+                                          "\(item.name): \(relative)").values
+                #expect(values["TMPDIR"] == "/tmp", "\(item.name): \(relative)")
+                // The other four are still the parent's, the shell among them.
+                for other in Self.copied.keys where other != "TMPDIR" {
+                    #expect(values[other] == Self.copied[other], "\(item.name): \(relative): \(other)")
+                }
+                #expect(Set(values.keys) == item.names, "\(item.name): \(relative)")
+            }
+        }
+    }
+
+    @Test func aRelativeShellIsNotTaken() throws {
+        for item in Self.cases {
+            for relative in Self.relativePaths {
+                var parent = Self.copied
+                parent["SHELL"] = relative
+                let values = try #require(Self.build(item.ref, parent: parent, relay: item.relay),
+                                          "\(item.name): \(relative)").values
+                #expect(values["SHELL"] == "/bin/zsh", "\(item.name): \(relative)")
+                for other in Self.copied.keys where other != "SHELL" {
+                    #expect(values[other] == Self.copied[other], "\(item.name): \(relative): \(other)")
+                }
+                #expect(Set(values.keys) == item.names, "\(item.name): \(relative)")
+            }
+        }
+    }
+
+    @Test func aFullPathIsTakenAsItIsAndOnlyThePathsMustBeFull() throws {
+        let ref = Self.ref(.codex, isDefault: true)
+        // Full paths are kept to the letter, whatever they look like after the first slash.
+        for full in ["/", "/tmp", "/var/folders/ab/cdef/T/", "/private/tmp/../tmp", "/opt/homebrew/bin/fish", "/with space/sh"] {
+            for name in Self.paths {
+                var parent = Self.copied
+                parent[name] = full
+                let values = try #require(Self.build(ref, parent: parent)).values
+                #expect(values[name] == full, "\(name): \(full)")
+            }
+        }
+        // Both relative at once: both stand-ins, and the three that are not paths are untouched.
+        var both = Self.copied
+        both["TMPDIR"] = "tmp"
+        both["SHELL"] = "fish"
+        let values = try #require(Self.build(ref, parent: both)).values
+        #expect(values["TMPDIR"] == "/tmp")
+        #expect(values["SHELL"] == "/bin/zsh")
+        #expect(values["USER"] == "pat-in-parent")
+        #expect(values["LOGNAME"] == "pat-at-the-console")
+        #expect(values["LANG"] == "de_DE.UTF-8")
+        // The three that are not paths need no slash: a name or a language never starts with one.
+        for name in Self.copied.keys where !Self.paths.contains(name) {
+            let taken = try #require(Self.build(ref, parent: [name: "no-slash"])).values
+            #expect(taken[name] == "no-slash", "\(name)")
+        }
+        // No value that names a place is ever relative, whatever the parent says.
+        for item in Self.cases {
+            let all = Dictionary(uniqueKeysWithValues: Self.copied.keys.map { ($0, "relative/\($0)") })
+            let built = try #require(Self.build(item.ref, parent: all, relay: item.relay), "\(item.name)").values
+            for name in ["HOME", "TMPDIR", "SHELL", "BROWSER", "ORNETIC_LOGIN_SOCKET", "CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+                guard let value = built[name] else { continue }
+                #expect(value.hasPrefix("/"), "\(item.name): \(name)")
             }
         }
     }

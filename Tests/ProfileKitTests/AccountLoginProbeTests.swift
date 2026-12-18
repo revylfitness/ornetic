@@ -543,6 +543,368 @@ import Darwin
         #expect(Probe.storeName(agy) == nil)
     }
 
+    // MARK: Store names, against values from outside this code
+
+    /// Made-up folder paths. Their letters are written as code points, so the Unicode form of this file's
+    /// own text cannot change them: one of plain letters, one with an accented letter as one code point
+    /// (composed), and the same with the letter and its accent as two (decomposed).
+    static let plainPath = "/Users/pat/Accounts/claude-work"
+    static let composedPath = "/Users/pat/Accounts/caf\u{E9}-work"
+    static let decomposedPath = "/Users/pat/Accounts/cafe\u{301}-work"
+    /// A path whose three forms are three runs of bytes: as recorded it has the accent apart and an ohm sign,
+    /// composed the sign becomes a Greek omega and the accent joins its letter, decomposed only the sign changes.
+    static let ohmPath = "/Users/pat/Accounts/cafe\u{301}-\u{2126}"
+    static let ohmComposed = "/Users/pat/Accounts/caf\u{E9}-\u{3A9}"
+    static let ohmDecomposed = "/Users/pat/Accounts/cafe\u{301}-\u{3A9}"
+
+    static func bytes(_ text: String) -> [UInt8] { Array(text.utf8) }
+    static func hex(_ text: String) -> String { text.utf8.map { String(format: "%02x", $0) }.joined() }
+
+    /// A reference written by hand, for a folder that is never looked at.
+    static func named(_ tool: Identity.Tool, isDefault: Bool = false, at path: String) -> AccountRef {
+        AccountRef(slug: "work", tool: tool, isDefault: isDefault, recordedPath: path, realPath: path,
+                   folder: DirIdentity(device: 1, inode: 2))
+    }
+
+    /// The names against values worked out outside this code. Each hash below is the SHA-256 of the path's
+    /// UTF-8 bytes as `printf '%s' "‹path›" | shasum -a 256` gave it, with the bytes of the accented letter
+    /// spelled out for `printf`. The first expectations show that the texts here are those same bytes.
+    @Test func storeNamesMatchHashesTakenOutsideThisCode() throws {
+        #expect(Self.hex(Self.plainPath) == "2f55736572732f7061742f4163636f756e74732f636c617564652d776f726b")
+        #expect(Self.hex(Self.composedPath) == "2f55736572732f7061742f4163636f756e74732f636166c3a92d776f726b")
+        #expect(Self.hex(Self.decomposedPath) == "2f55736572732f7061742f4163636f756e74732f63616665cc812d776f726b")
+        #expect(Hashing.sha256Hex(Self.plainPath) == "681b5b82b572ff4e67b1310497088020ff3f95edb0327c73f941899c1c56da76")
+        #expect(Hashing.sha256Hex(Self.composedPath) == "9b80b44f9297562ab2e8733a827f023b434a59f0c535f6f259c90fdf393e81a3")
+        #expect(Hashing.sha256Hex(Self.decomposedPath) == "bf3158a3f3dae475a5c2dc812903057fa097b664235ad0cc75a12b6d63c36274")
+
+        let expected: [(path: String, claude: String, codex: String)] = [
+            (Self.plainPath, "Claude Code-credentials-681b5b82", "cli|681b5b82b572ff4e"),
+            (Self.composedPath, "Claude Code-credentials-9b80b44f", "cli|9b80b44f9297562a"),
+            (Self.decomposedPath, "Claude Code-credentials-bf3158a3", "cli|bf3158a3f3dae475"),
+        ]
+        for item in expected {
+            // Claude Code: the first eight letters of the hash of the path it is started with. The real path
+            // has no part in it.
+            #expect(Probe.storeName(tool: .claude, isDefault: false, startPath: item.path, realPath: "/elsewhere")
+                == Probe.StoreName(service: item.claude, account: nil), "\(Self.hex(item.path))")
+            // Codex: the first sixteen letters of the hash of the real path. The start path has no part in it.
+            #expect(Probe.storeName(tool: .codex, isDefault: false, startPath: "/elsewhere", realPath: item.path)
+                == Probe.StoreName(service: "Codex Auth", account: item.codex), "\(Self.hex(item.path))")
+            // Codex, through a reference: the real path's bytes are hashed as they are.
+            #expect(Probe.storeName(Self.named(.codex, at: item.path))
+                == Probe.StoreName(service: "Codex Auth", account: item.codex), "\(Self.hex(item.path))")
+            #expect(Probe.storeName(Self.named(.codex, isDefault: true, at: item.path))
+                == Probe.StoreName(service: "Codex Auth", account: item.codex), "\(Self.hex(item.path))")
+            // The default account of Claude Code's has the name without a hash, wherever its folder is.
+            #expect(Probe.storeName(Self.named(.claude, isDefault: true, at: item.path))
+                == Probe.StoreName(service: "Claude Code-credentials", account: nil))
+        }
+
+        // Claude Code, through a reference: the hash is of the start path. A path of plain letters and one
+        // recorded decomposed are started with the bytes they were recorded with.
+        #expect(Self.bytes(Probe.startPath(Self.plainPath)) == Self.bytes(Self.plainPath))
+        #expect(Self.bytes(Probe.startPath(Self.decomposedPath)) == Self.bytes(Self.decomposedPath))
+        #expect(Probe.storeName(Self.named(.claude, at: Self.plainPath))?.service == "Claude Code-credentials-681b5b82")
+        #expect(Probe.storeName(Self.named(.claude, at: Self.decomposedPath))?.service == "Claude Code-credentials-bf3158a3")
+        // A path recorded composed is not: the system's standard form of a file path takes the accent apart,
+        // so the tool is started with the decomposed bytes and the name is the decomposed one. The name is
+        // checked against whichever of the two forms the system gave.
+        let started = Self.bytes(Probe.startPath(Self.composedPath))
+        #expect(started == Self.bytes(Self.composedPath) || started == Self.bytes(Self.decomposedPath))
+        #expect(Probe.storeName(Self.named(.claude, at: Self.composedPath))?.service
+            == (started == Self.bytes(Self.composedPath) ? "Claude Code-credentials-9b80b44f" : "Claude Code-credentials-bf3158a3"))
+    }
+
+    /// The composed and the decomposed form of one path are equal texts to Swift, and one member of a set of
+    /// texts, while their bytes and so their hashes differ. That is why the forms are kept in a list.
+    @Test func twoUnicodeFormsOfAPathAreEqualTextsWithDifferentHashes() {
+        #expect(Self.composedPath == Self.decomposedPath)
+        #expect(Set([Self.composedPath, Self.decomposedPath]).count == 1)
+        #expect(Self.bytes(Self.composedPath) != Self.bytes(Self.decomposedPath))
+        #expect(Hashing.sha256Hex(Self.composedPath) != Hashing.sha256Hex(Self.decomposedPath))
+        #expect(Hashing.sha256Hex(Self.composedPath).prefix(8) != Hashing.sha256Hex(Self.decomposedPath).prefix(8))
+
+        // The three forms of a path, in order: as it is, composed, decomposed.
+        #expect(Probe.unicodeForms(Self.plainPath).map(Self.bytes) == Array(repeating: Self.bytes(Self.plainPath), count: 3))
+        for path in [Self.composedPath, Self.decomposedPath] {
+            #expect(Probe.unicodeForms(path).map(Self.bytes)
+                == [Self.bytes(path), Self.bytes(Self.composedPath), Self.bytes(Self.decomposedPath)])
+        }
+        #expect(Probe.unicodeForms(Self.ohmPath).map(Self.bytes)
+            == [Self.bytes(Self.ohmPath), Self.bytes(Self.ohmComposed), Self.bytes(Self.ohmDecomposed)])
+        #expect(Set(Probe.unicodeForms(Self.ohmPath).map(Self.bytes)).count == 3)
+    }
+
+    // MARK: The names the Keychain is asked under
+
+    static func services(_ ref: AccountRef) -> [String] { Probe.askedNames(ref).map(\.service) }
+
+    /// The default account of Claude Code's is asked about under the two names as they are.
+    @Test func theDefaultAccountIsAskedUnderTheTwoNamesAsTheyAre() throws {
+        for path in [Self.plainPath, Self.composedPath, Self.decomposedPath, Self.ohmPath] {
+            let ref = Self.named(.claude, isDefault: true, at: path)
+            #expect(Probe.askedNames(ref) == [Probe.StoreName(service: "Claude Code-credentials", account: nil),
+                                              Probe.StoreName(service: "Claude Code", account: nil)])
+            #expect(Probe.askedNames(ref).first == Probe.storeName(ref))
+            let m = try Machine()
+            m.keychainOtherwise(.error(-50))
+            for name in Probe.askedNames(ref) { m.keychain(name, .notFound) }
+            #expect(Probe.keychainEntry(ref, m.deps) == .notThere)
+            #expect(m.asked == ["Claude Code-credentials|-", "Claude Code|-"])
+        }
+    }
+
+    /// An account in a folder of plain letters is asked about under two names: the three forms of its path are
+    /// the same bytes.
+    @Test func aPathOfPlainLettersIsAskedUnderTwoNames() throws {
+        let ref = Self.named(.claude, at: Self.plainPath)
+        #expect(Self.services(ref) == ["Claude Code-credentials-681b5b82", "Claude Code-681b5b82"])
+        #expect(Probe.askedNames(ref).filter { $0.account != nil }.isEmpty)
+        #expect(Probe.askedNames(ref).first == Probe.storeName(ref))
+        let m = try Machine()
+        m.keychainOtherwise(.error(-50))
+        for name in Probe.askedNames(ref) { m.keychain(name, .notFound) }
+        #expect(Probe.keychainEntry(ref, m.deps) == .notThere)
+        #expect(m.asked == ["Claude Code-credentials-681b5b82|-", "Claude Code-681b5b82|-"])
+    }
+
+    /// An account whose path has an accented letter, recorded decomposed, is asked about under four names: both
+    /// names with the hash of the path as recorded, and both with the hash of its composed form.
+    @Test func aPathWithAnAccentIsAskedUnderFourNames() throws {
+        let four = ["Claude Code-credentials-bf3158a3", "Claude Code-credentials-9b80b44f",
+                    "Claude Code-bf3158a3", "Claude Code-9b80b44f"]
+        let ref = Self.named(.claude, at: Self.decomposedPath)
+        #expect(Self.services(ref) == four)
+        #expect(Probe.askedNames(ref).filter { $0.account != nil }.isEmpty)
+        #expect(Probe.askedNames(ref).first == Probe.storeName(ref))
+        let m = try Machine()
+        m.keychainOtherwise(.error(-50))
+        for name in Probe.askedNames(ref) { m.keychain(name, .notFound) }
+        #expect(Probe.keychainEntry(ref, m.deps) == .notThere)
+        #expect(m.asked == four.map { $0 + "|-" })
+
+        // Recorded composed, the same four are asked, whichever form the tool is started with; the first is
+        // still the name a login is known to go under.
+        let composed = Self.named(.claude, at: Self.composedPath)
+        #expect(Self.services(composed).count == 4)
+        #expect(Set(Self.services(composed)) == Set(four))
+        #expect(Probe.askedNames(composed).first == Probe.storeName(composed))
+        #expect(Self.services(composed).prefix(2).filter { !$0.hasPrefix("Claude Code-credentials-") }.isEmpty)
+
+        // A path whose three forms all differ is asked about under six names.
+        #expect(Self.bytes(Probe.startPath(Self.ohmPath)) == Self.bytes(Self.ohmPath))
+        #expect(Self.services(Self.named(.claude, at: Self.ohmPath)) == [
+            "Claude Code-credentials-94c6c262", "Claude Code-credentials-5f0e83a6", "Claude Code-credentials-7bd826d6",
+            "Claude Code-94c6c262", "Claude Code-5f0e83a6", "Claude Code-7bd826d6",
+        ])
+    }
+
+    /// The accounts the next tests ask about: the default one, one of plain letters, one with an accent and
+    /// one whose three forms all differ. Two, two, four and six names.
+    static let askedAbout: [AccountRef] = [
+        named(.claude, isDefault: true, at: plainPath), named(.claude, at: plainPath),
+        named(.claude, at: decomposedPath), named(.claude, at: ohmPath),
+    ]
+
+    /// Tells the Keychain what to say about each of an account's names, asks about the account, and gives
+    /// the answer with the names that were asked. Any name outside the list is an error.
+    static func ask(_ ref: AccountRef, _ says: [KeychainProbe.Lookup]) throws -> (answer: Probe.Answer, asked: [String]) {
+        let m = try Machine()
+        let names = Probe.askedNames(ref)
+        try #require(names.count == says.count)
+        m.keychainOtherwise(.error(-50))
+        for (name, lookup) in zip(names, says) { m.keychain(name, lookup) }
+        let answer = Probe.keychainEntry(ref, m.deps)
+        return (answer, m.asked)
+    }
+
+    /// An entry under any one of the names alone is "there", and nothing is asked after it.
+    @Test func anEntryUnderAnyOneNameIsThere() throws {
+        #expect(Self.askedAbout.map { Probe.askedNames($0).count } == [2, 2, 4, 6])
+        for ref in Self.askedAbout {
+            let keys = Probe.askedNames(ref).map { Machine.key($0.service, $0.account) }
+            for position in keys.indices {
+                var says = Array(repeating: KeychainProbe.Lookup.notFound, count: keys.count)
+                says[position] = .found
+                let result = try Self.ask(ref, says)
+                #expect(result.answer == .there, "\(keys[position])")
+                #expect(result.asked == Array(keys.prefix(position + 1)), "\(keys[position])")
+            }
+        }
+    }
+
+    /// Nothing found and one name that could not be asked about, whichever it is: "can't tell", never "not
+    /// there". Every name was asked.
+    @Test func anErrorUnderAnyOneNameIsCantTell() throws {
+        for ref in Self.askedAbout {
+            let keys = Probe.askedNames(ref).map { Machine.key($0.service, $0.account) }
+            for position in keys.indices {
+                for status in [OSStatus(-25308), -25293, -50] {
+                    var says = Array(repeating: KeychainProbe.Lookup.notFound, count: keys.count)
+                    says[position] = .error(status)
+                    let result = try Self.ask(ref, says)
+                    #expect(result.answer == .cantTell, "\(keys[position]) \(status)")
+                    #expect(result.asked == keys, "\(keys[position]) \(status)")
+                }
+            }
+            // Every name an error: the same.
+            let result = try Self.ask(ref, Array(repeating: .error(-25308), count: keys.count))
+            #expect(result.answer == .cantTell)
+            #expect(result.asked == keys)
+        }
+    }
+
+    /// An entry under one name and an error under another, in either order: "there". A found entry is a
+    /// login whatever the other names say.
+    @Test func anEntryUnderOneNameAndAnErrorUnderAnotherIsThere() throws {
+        for ref in Self.askedAbout {
+            let keys = Probe.askedNames(ref).map { Machine.key($0.service, $0.account) }
+            for found in keys.indices {
+                for failed in keys.indices where failed != found {
+                    var says = Array(repeating: KeychainProbe.Lookup.notFound, count: keys.count)
+                    says[found] = .found
+                    says[failed] = .error(-25308)
+                    let result = try Self.ask(ref, says)
+                    #expect(result.answer == .there, "\(keys[found]) \(keys[failed])")
+                    #expect(result.asked == Array(keys.prefix(found + 1)), "\(keys[found]) \(keys[failed])")
+                }
+            }
+        }
+    }
+
+    /// No entry under any of the names: "not there", and every name was asked, once, in order.
+    @Test func noEntryUnderAnyNameIsNotThere() throws {
+        for ref in Self.askedAbout {
+            let keys = Probe.askedNames(ref).map { Machine.key($0.service, $0.account) }
+            let result = try Self.ask(ref, Array(repeating: .notFound, count: keys.count))
+            #expect(result.answer == .notThere)
+            #expect(result.asked == keys)
+            #expect(Set(result.asked).count == keys.count)
+        }
+    }
+
+    /// Codex is asked about under its one name and account, whatever its path looks like and whatever the
+    /// answer is.
+    @Test func codexIsStillAskedUnderItsOneName() throws {
+        let expected: [(path: String, key: String)] = [
+            (Self.plainPath, "Codex Auth|cli|681b5b82b572ff4e"),
+            (Self.composedPath, "Codex Auth|cli|9b80b44f9297562a"),
+            (Self.decomposedPath, "Codex Auth|cli|bf3158a3f3dae475"),
+        ]
+        for item in expected {
+            for isDefault in [false, true] {
+                let ref = Self.named(.codex, isDefault: isDefault, at: item.path)
+                let own = try #require(Probe.storeName(ref))
+                #expect(Probe.askedNames(ref) == [own])
+                let answers: [(KeychainProbe.Lookup, Probe.Answer)] = [
+                    (.found, .there), (.notFound, .notThere), (.error(-25308), .cantTell),
+                ]
+                for (lookup, answer) in answers {
+                    let result = try Self.ask(ref, [lookup])
+                    #expect(result.answer == answer, "\(item.key)")
+                    #expect(result.asked == [item.key], "\(item.key)")
+                }
+            }
+        }
+        // A tool with no name is asked about under none.
+        #expect(Probe.askedNames(Self.named(.antigravity, at: Self.plainPath)).isEmpty)
+        #expect(Probe.askedNames(Self.named(.antigravity, isDefault: true, at: Self.decomposedPath)).isEmpty)
+    }
+
+    /// The whole reading of an account of Claude Code's whose only entry is under one of the other names, the
+    /// composed one or the one without `-credentials` among them, is "has a login" and never "no login". An
+    /// error under one of them is "can't tell". The folders are real, one of plain letters and one with an
+    /// accent.
+    @Test func aLoginUnderAnyOfTheNamesIsNeverReadAsNoLogin() throws {
+        for (folder, count) in [(".claude_work", 2), (".claude_caf\u{E9}", 4)] {
+            let m = try Machine()
+            let ref = try m.sole("work", .claude, at: try m.folder(folder))
+            #expect(Probe.check(ref, m.deps) == .same)
+            let names = Probe.askedNames(ref)
+            #expect(names.count == count, "\(folder)")
+            #expect(names.first == Probe.storeName(ref))
+
+            // The names, worked out here from the bytes of each form of the folder's path.
+            func eight(_ path: String) -> String {
+                String(SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined().prefix(8))
+            }
+            // The tool is started with the standard form of the path, which names the temporary folder
+            // without `/private` in front. The home folder's own path is plain letters.
+            let home = Probe.startPath(m.home.path)
+            #expect(home.utf8.filter { $0 > 127 }.isEmpty)
+            let forms = count == 2 ? [home + "/.claude_work"]
+                : [home + "/.claude_caf\u{E9}", home + "/.claude_cafe\u{301}"]
+            let wanted = forms.flatMap { ["Claude Code-credentials-" + eight($0), "Claude Code-" + eight($0)] }
+            #expect(Set(names.map(\.service)) == Set(wanted), "\(folder)")
+            #expect(Set(wanted).count == count, "\(folder)")
+
+            // Nothing under any name: no login.
+            m.keychainOtherwise(.error(-50))
+            for name in names { m.keychain(name, .notFound) }
+            #expect(Probe.evidence(ref, m.deps) == Probe.Evidence(keychain: .notThere, file: .notThere, settings: .plain))
+            #expect(Probe.evidence(ref, m.deps).state == .noLogin)
+
+            for name in names {
+                // Only this name holds an entry.
+                m.keychain(name, .found)
+                var evidence = Probe.evidence(ref, m.deps)
+                #expect(evidence == Probe.Evidence(keychain: .there, file: .notThere, settings: .plain), "\(name.service)")
+                #expect(evidence.state == .hasLogin, "\(name.service)")
+                #expect(Probe.reading(ref, m.deps).evidence?.state == .hasLogin, "\(name.service)")
+                // Only this name could not be asked about.
+                m.keychain(name, .error(-25308))
+                evidence = Probe.evidence(ref, m.deps)
+                #expect(evidence == Probe.Evidence(keychain: .cantTell, file: .notThere, settings: .plain), "\(name.service)")
+                #expect(evidence.state == .cantTell, "\(name.service)")
+                m.keychain(name, .notFound)
+            }
+            #expect(Probe.evidence(ref, m.deps).state == .noLogin)
+        }
+    }
+
+    /// The target check compares the names of both Unicode forms for Claude Code, because both are asked
+    /// about: two accounts whose folder paths differ only in that form share a name. Every name asked under
+    /// the first of the two bases is among the names compared. Codex's names are of the bytes as they are.
+    @Test func theTargetCheckComparesTheNamesOfBothUnicodeForms() throws {
+        let composed = Probe.storeNames(tool: .claude, isDefault: false, recordedPath: Self.composedPath, realPath: nil)
+        let decomposed = Probe.storeNames(tool: .claude, isDefault: false, recordedPath: Self.decomposedPath, realPath: nil)
+        for names in [composed, decomposed] {
+            #expect(names.contains(Probe.StoreName(service: "Claude Code-credentials-9b80b44f", account: nil)))
+            #expect(names.contains(Probe.StoreName(service: "Claude Code-credentials-bf3158a3", account: nil)))
+        }
+        #expect(!composed.isDisjoint(with: decomposed))
+        #expect(composed == decomposed)
+        // The two spellings, each with and without `/private` in front.
+        #expect(composed.count == 4)
+
+        for path in [Self.plainPath, Self.composedPath, Self.decomposedPath, Self.ohmPath] {
+            let ref = Self.named(.claude, at: path)
+            let compared = Probe.storeNames(tool: .claude, isDefault: false, recordedPath: path, realPath: path)
+            let own = try #require(Probe.storeName(ref))
+            #expect(compared.contains(own), "\(own.service)")
+            for name in Probe.askedNames(ref) where name.service.hasPrefix("Claude Code-credentials-") {
+                #expect(compared.contains(name), "\(name.service)")
+            }
+        }
+        let ohm = Probe.storeNames(tool: .claude, isDefault: false, recordedPath: Self.ohmPath, realPath: nil)
+        for eight in ["94c6c262", "5f0e83a6", "7bd826d6"] {
+            #expect(ohm.contains(Probe.StoreName(service: "Claude Code-credentials-" + eight, account: nil)), "\(eight)")
+        }
+
+        // A path of plain letters gives what it gave before: itself, with and without `/private` in front.
+        #expect(Probe.storeNames(tool: .claude, isDefault: false, recordedPath: Self.plainPath, realPath: Self.plainPath).count == 2)
+        #expect(Probe.storeNames(tool: .codex, isDefault: false, recordedPath: Self.plainPath, realPath: Self.plainPath).count == 2)
+
+        // Codex: no other form is added. A path recorded decomposed never gives the composed name.
+        let codex = Probe.storeNames(tool: .codex, isDefault: false, recordedPath: Self.decomposedPath, realPath: Self.decomposedPath)
+        #expect(codex.contains(Probe.StoreName(service: "Codex Auth", account: "cli|bf3158a3f3dae475")))
+        #expect(!codex.contains(Probe.StoreName(service: "Codex Auth", account: "cli|9b80b44f9297562a")))
+        #expect(codex.count == 2)
+        // Recorded composed, the name of the bytes as recorded is there, with the one of the path it is started with.
+        let recorded = Probe.storeNames(tool: .codex, isDefault: false, recordedPath: Self.composedPath, realPath: nil)
+        #expect(recorded.contains(Probe.StoreName(service: "Codex Auth", account: "cli|9b80b44f9297562a")))
+    }
+
     // MARK: Stores
 
     /// The login file: missing, a regular file, a link, two hard links, another owner, an unreadable folder.
@@ -616,15 +978,20 @@ import Darwin
         }
     }
 
-    /// The Keychain entry is asked about by its exact name, through the injected lookup: found, not found, or
-    /// an error.
+    /// The Keychain entry is asked about by its exact names, through the injected lookup: found, not found, or
+    /// an error. Codex has one name; Claude Code, in a folder of plain letters, has two.
     @Test func keychainAnswersComeFromTheLookup() throws {
         for tool in [Identity.Tool.claude, .codex] {
             let m = try Machine()
             let ref = try m.account("work", tool)
             let name = try #require(Probe.storeName(ref))
-            // Any other name gets an error, so a wrong name can't pass for an exact answer.
+            let names = Probe.askedNames(ref)
+            #expect(names.first == name)
+            #expect(names.count == (tool == .claude ? 2 : 1))
+            let keys = names.map { Machine.key($0.service, $0.account) }
+            // Any name outside the list gets an error, so a wrong name can't pass for an exact answer.
             m.keychainOtherwise(.error(-50))
+            for other in names.dropFirst() { m.keychain(other, .notFound) }
 
             m.keychain(name, .notFound)
             #expect(Probe.keychainEntry(ref, m.deps) == .notThere)
@@ -634,7 +1001,9 @@ import Darwin
                 m.keychain(name, .error(status))
                 #expect(Probe.keychainEntry(ref, m.deps) == .cantTell, "\(status)")
             }
-            #expect(m.asked == Array(repeating: Machine.key(name.service, name.account), count: 7))
+            // Every name is asked each time, but for the time the first one was found: nothing is asked after it.
+            #expect(m.asked == keys + [keys[0]] + Array(repeating: keys, count: 5).flatMap { $0 })
+            if tool == .codex { #expect(m.asked == Array(repeating: Machine.key(name.service, name.account), count: 7)) }
         }
 
         // No name to ask about: can't tell, and nothing is asked.
@@ -1061,6 +1430,100 @@ import Darwin
         #expect(Probe.settings(codex, m.deps) == .cantTell)
     }
 
+    /// The folder of Anthropic profiles in the home folder is a policy location of Claude Code's, and of no
+    /// other tool. It follows the home folder the environment names.
+    @Test func theProfileFolderIsAPolicyLocationOfClaudeCodeOnly() throws {
+        let home = try TestHome()
+        let locations = Probe.Dependencies.policyLocations(home.env)
+        let profiles = home.env.home.path + "/.config/anthropic"
+        let claude = try #require(locations[.claude]).map(\.path)
+        let codex = try #require(locations[.codex]).map(\.path)
+        #expect(claude.filter { $0 == profiles }.count == 1)
+        #expect(claude.last == profiles)
+        #expect(!codex.contains(profiles))
+        #expect(codex.filter { $0.contains("anthropic") }.isEmpty)
+        #expect(locations[.antigravity] == nil)
+        // What the live readers are given is this same list.
+        #expect(Probe.Dependencies.live(home.env).policy == locations)
+
+        // Another home, another folder: it is never the real home's.
+        let other = try TestHome()
+        let theirs = try #require(Probe.Dependencies.policyLocations(other.env)[.claude]).map(\.path)
+        #expect(theirs.contains(other.env.home.path + "/.config/anthropic"))
+        #expect(!theirs.contains(profiles))
+        #expect(!claude.contains(NSHomeDirectory() + "/.config/anthropic"))
+    }
+
+    /// While the folder of Anthropic profiles exists, an account of Claude Code's without a login reads
+    /// "special settings". Without the folder it reads as before, and an account of Codex's is never touched.
+    @Test func theProfileFolderMakesAClaudeAccountsSettingsSpecial() throws {
+        let m = try Machine()
+        let claude = try m.account("work", .claude)
+        let codex = try m.account("code", .codex)
+        var env = PDEnvironment(home: m.home, appSupport: m.data)
+        env.codexSystemConfig = env.home.appendingPathComponent("etc/codex/config.toml")
+        // Only the places under the throwaway home are kept, so nothing here depends on this Mac. The
+        // environment names that home in its standard form, without `/private` in front; it is the same folder.
+        m.policy = Probe.Dependencies.policyLocations(env).mapValues { list in
+            list.filter { $0.path.hasPrefix(env.home.path + "/") }
+        }
+        let profiles = env.home.appendingPathComponent(".config/anthropic")
+        #expect(try FileOps.strictRealPath(env.home) == m.home.path)
+        #expect(m.policy[.claude]?.map(\.path) == [profiles.path])
+        #expect(m.policy[.codex]?.count == 3)
+        let none = Probe.Evidence(keychain: .notThere, file: .notThere, settings: .plain)
+        let special = Probe.Evidence(keychain: .notThere, file: .notThere, settings: .special)
+
+        // Absent, and with only the folder above it: as before.
+        #expect(Probe.settings(claude, m.deps) == .plain)
+        #expect(Probe.evidence(claude, m.deps) == none)
+        try m.folder(".config")
+        #expect(Probe.settings(claude, m.deps) == .plain)
+        #expect(Probe.evidence(claude, m.deps).state == .noLogin)
+        try m.folder(".config/other")
+        #expect(Probe.settings(claude, m.deps) == .plain)
+
+        // Present, even empty: it is asked about by name and never opened.
+        try m.folder(".config/anthropic")
+        #expect(Probe.settings(claude, m.deps) == .special)
+        #expect(Probe.evidence(claude, m.deps) == special)
+        #expect(Probe.evidence(claude, m.deps).state == .specialSettings)
+        #expect(Probe.settings(codex, m.deps) == .plain)
+        #expect(Probe.evidence(codex, m.deps) == none)
+        #expect(Probe.evidence(codex, m.deps).state == .noLogin)
+
+        // A login of the account's own still comes first.
+        let name = try #require(Probe.storeName(claude))
+        m.keychain(name, .found)
+        #expect(Probe.evidence(claude, m.deps).state == .hasLogin)
+        m.keychain(name, .notFound)
+        #expect(Probe.evidence(claude, m.deps).state == .specialSettings)
+
+        // Gone again: as before.
+        try Self.remove(profiles)
+        #expect(Probe.settings(claude, m.deps) == .plain)
+        #expect(Probe.evidence(claude, m.deps).state == .noLogin)
+
+        // A file or a link to nothing under that name counts too.
+        try Self.write("x", profiles)
+        #expect(Probe.settings(claude, m.deps) == .special)
+        #expect(Probe.settings(codex, m.deps) == .plain)
+        try Self.remove(profiles)
+        try Self.link(profiles, to: m.home.appendingPathComponent("nothing"))
+        #expect(Probe.settings(claude, m.deps) == .special)
+        try Self.remove(profiles)
+        #expect(Probe.settings(claude, m.deps) == .plain)
+
+        // When the folder above it can't be looked into, nothing can be told, and that is not "no login".
+        let above = m.home.appendingPathComponent(".config")
+        try Self.chmod(above, 0)
+        defer { try? Self.chmod(above, 0o700) }
+        #expect(Probe.settings(claude, m.deps) == .cantTell)
+        #expect(Probe.evidence(claude, m.deps).state == .cantTell)
+        #expect(Probe.settings(codex, m.deps) == .plain)
+        #expect(Probe.evidence(codex, m.deps).state == .noLogin)
+    }
+
     // MARK: The real machine's readers
 
     /// The live readers point at the real places. Nothing is looked up here.
@@ -1079,7 +1542,8 @@ import Darwin
         let claude = try #require(deps.policy[.claude]).map(\.path)
         #expect(claude == ["/Library/Managed Preferences/com.anthropic.claudecode.plist",
                            "/Library/Managed Preferences/\(NSUserName())/com.anthropic.claudecode.plist",
-                           "/Library/Application Support/ClaudeCode"])
+                           "/Library/Application Support/ClaudeCode",
+                           home.env.home.path + "/.config/anthropic"])
         let codex = try #require(deps.policy[.codex]).map(\.path)
         let etc = home.env.codexSystemConfig.deletingLastPathComponent()
         #expect(codex == [home.env.codexSystemConfig.path,
@@ -1172,6 +1636,8 @@ import Darwin
             let settings = dir.appendingPathComponent(Self.settingsName(tool))
             m.keychainOtherwise(.error(-50))
             m.keychain(name, .notFound)
+            // The other names an account of Claude Code's is asked under hold nothing.
+            for other in Probe.askedNames(ref).dropFirst() { m.keychain(other, .notFound) }
 
             var evidence = Probe.evidence(ref, m.deps)
             #expect(evidence == Probe.Evidence(keychain: .notThere, file: .notThere, settings: .plain))

@@ -5,7 +5,9 @@ import Foundation
 /// It is built from nothing. Only the names set in `build` ever appear, and of the parent's environment only
 /// five plain values are taken, each by its exact name. So no key, token, service address, proxy, certificate
 /// or loader setting that happens to be in Ornetic's own environment, and nothing saved with the account, can
-/// reach the tool. A selector or a relay name in the parent's environment is never taken over either.
+/// reach the tool. A selector or a relay name in the parent's environment is never taken over either. The
+/// two of the five that are paths, the folder for short-lived files and the shell, are taken only when they
+/// are full paths: the tool must not be handed a path that means another place in every folder it works in.
 public enum AccountLoginEnvironment {
     /// The link relay's two paths. Claude Code is told to open a link with the first; the helper at the first
     /// finds Ornetic at the second.
@@ -28,9 +30,9 @@ public enum AccountLoginEnvironment {
 
     /// The language used when the parent names none.
     static let defaultLanguage = "en_US.UTF-8"
-    /// The folder for short-lived files used when the parent names none.
+    /// The folder for short-lived files used when the parent names none, or names one that is not a full path.
     static let defaultTemporaryFolder = "/tmp"
-    /// The shell used when the parent names none.
+    /// The shell used when the parent names none, or names one that is not a full path.
     static let defaultShell = "/bin/zsh"
 
     /// The environment for logging this account in, or nil when there is none to build: Antigravity has no
@@ -38,7 +40,8 @@ public enum AccountLoginEnvironment {
     /// zero byte or, where it is a path, be relative.
     ///
     /// `parent` stands for Ornetic's own environment. `home` and `childPath` are Ornetic's own values: the
-    /// parent's `HOME` and `PATH` are never used.
+    /// parent's `HOME` and `PATH` are never used. The parent's `TMPDIR` and `SHELL` are used only when they
+    /// start with a slash; a relative one is dropped for the fixed stand-in, like a missing one.
     public static func build(for ref: AccountRef, parent: [String: String], home: URL, childPath: String,
                              relay: Relay?) -> Built? {
         let homePath = home.path
@@ -50,8 +53,8 @@ public enum AccountLoginEnvironment {
             "PATH": childPath,
             "USER": taken("USER", from: parent) ?? user,
             "LOGNAME": taken("LOGNAME", from: parent) ?? user,
-            "TMPDIR": taken("TMPDIR", from: parent) ?? defaultTemporaryFolder,
-            "SHELL": taken("SHELL", from: parent) ?? defaultShell,
+            "TMPDIR": takenPath("TMPDIR", from: parent) ?? defaultTemporaryFolder,
+            "SHELL": takenPath("SHELL", from: parent) ?? defaultShell,
             "LANG": taken("LANG", from: parent) ?? defaultLanguage,
             "TERM": "dumb",
             "NO_COLOR": "1",
@@ -91,6 +94,13 @@ public enum AccountLoginEnvironment {
     /// One of the five plain values of the parent, or nil when it is missing, empty or holds a zero byte.
     private static func taken(_ name: String, from parent: [String: String]) -> String? {
         guard let value = parent[name], usable(value) else { return nil }
+        return value
+    }
+
+    /// One of the two of them that are paths, or nil when it is missing, empty, holds a zero byte or does not
+    /// start with a slash.
+    private static func takenPath(_ name: String, from parent: [String: String]) -> String? {
+        guard let value = taken(name, from: parent), absolute(value) else { return nil }
         return value
     }
 

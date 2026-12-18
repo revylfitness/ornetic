@@ -63,6 +63,18 @@ public enum AccountLoginLock {
         }
     }
 
+    /// One process of a group.
+    public struct Member: Sendable, Equatable {
+        public var pid: pid_t
+        /// The id of its parent. A process whose parent has ended is given the Mac's first process, id 1.
+        public var parent: pid_t
+
+        public init(pid: pid_t, parent: pid_t) {
+            self.pid = pid
+            self.parent = parent
+        }
+    }
+
     public struct Dependencies: Sendable {
         /// The app data folder. It is never created here: a missing folder is an error.
         public var dataFolder: URL
@@ -75,6 +87,9 @@ public enum AccountLoginLock {
         public var processStart: @Sendable (pid_t) -> ProcessStart
         /// Whether a process group still has a member.
         public var groupHasMembers: @Sendable (pid_t) -> Bool
+        /// Every member of a process group with its parent, or nil when the list cannot be read. Without a
+        /// list, what a tool left behind is never signalled.
+        public var groupMembers: @Sendable (_ group: pid_t) -> [Member]?
         /// Sends one signal to a whole process group.
         public var signalGroup: @Sendable (_ group: pid_t, _ signal: Int32) -> Void
         /// Waits this many seconds.
@@ -88,10 +103,12 @@ public enum AccountLoginLock {
         /// Runs between locking the file and looking at its path again. Only tests set it.
         var afterLocking: @Sendable () -> Void = {}
 
+        /// A caller that hands over no way to list a group's members gets the answer "cannot be read".
         public init(dataFolder: URL, owner: uid_t, ownGroup: pid_t,
                     boot: @escaping @Sendable () -> Boot?,
                     processStart: @escaping @Sendable (pid_t) -> ProcessStart,
                     groupHasMembers: @escaping @Sendable (pid_t) -> Bool,
+                    groupMembers: @escaping @Sendable (_ group: pid_t) -> [Member]? = { _ in nil },
                     signalGroup: @escaping @Sendable (_ group: pid_t, _ signal: Int32) -> Void,
                     pause: @escaping @Sendable (TimeInterval) -> Void,
                     now: @escaping @Sendable () -> UInt64,
@@ -103,6 +120,7 @@ public enum AccountLoginLock {
             self.boot = boot
             self.processStart = processStart
             self.groupHasMembers = groupHasMembers
+            self.groupMembers = groupMembers
             self.signalGroup = signalGroup
             self.pause = pause
             self.now = now
@@ -116,6 +134,7 @@ public enum AccountLoginLock {
                 boot: { AccountLoginLock.liveBoot() },
                 processStart: { AccountLoginLock.tableStart($0) },
                 groupHasMembers: { Subprocess.groupAlive($0) },
+                groupMembers: { AccountLoginLock.tableMembers($0) },
                 signalGroup: { group, signal in _ = AccountLoginLock.send(signal, to: group) },
                 pause: { Thread.sleep(forTimeInterval: max(0, $0)) },
                 now: { UInt64(max(0, Date().timeIntervalSince1970) * 1_000_000) })
@@ -451,10 +470,11 @@ public enum AccountLoginLock {
         return try? encoder.encode(record)
     }
 
-    /// Whether Ornetic could have saved this. It starts a tool of Claude Code or Codex in a group of its own,
-    /// so an id of 1 or less, or a time of zero, was never saved by it.
+    /// Whether Ornetic could have saved this. It starts a tool of Claude Code or Codex as the first process of
+    /// a group of its own, so the group's id is the tool's process id. An id of 1 or less, a group that is not
+    /// the process id, or a time of zero, was never saved by it.
     private static func sound(_ record: Record) -> Bool {
-        record.tool != .antigravity && record.pid > 1 && record.group > 1 && record.startTime > 0
+        record.tool != .antigravity && record.pid > 1 && record.group == record.pid && record.startTime > 0
             && record.bootTime > 0
     }
 
@@ -486,10 +506,29 @@ public enum AccountLoginLock {
                 // ended. Whatever has that group id now is not Ornetic's, so nothing is signalled.
                 return drop(deps)
             case .noProcess:
-                // 5. The tool is gone and left members of its group behind. They are stopped.
-                return stopped(record.group, deps)
+                // 5. The tool is gone and a group with its id still has members. They are stopped only when
+                // every one of them is what a tool that ended leaves behind.
+                return leftBehind(record.group, deps)
             }
         }
+    }
+
+    /// Stops what a tool that has ended left in its group, after looking at every member of that group.
+    ///
+    /// When a process ends, the system hands its children to the Mac's first process. So everything a tool
+    /// leaves behind has that first process as its parent, or another member of the group. A member with any
+    /// other parent was started by something that is still running, a shell for one, which can only be a group
+    /// that took the id after the tool's own group had ended. Such a group is not Ornetic's: nothing is
+    /// signalled, and the record stays.
+    ///
+    /// When the members cannot be listed, nothing is signalled either and the record stays. A list with no
+    /// member means the group ended between the two looks, and the record is deleted.
+    private static func leftBehind(_ group: pid_t, _ deps: Dependencies) -> Recovery {
+        guard let members = deps.groupMembers(group) else { return .failed }
+        if members.isEmpty { return drop(deps) }
+        let inside = Set(members.map(\.pid))
+        guard members.allSatisfy({ $0.parent == 1 || inside.contains($0.parent) }) else { return .leftover }
+        return stopped(group, deps)
     }
 
     /// 6. A record that cannot be read is deleted only when it was last written before this Mac started.
@@ -571,6 +610,43 @@ public enum AccountLoginLock {
         let at = info.kp_proc.p_un.__p_starttime
         guard at.tv_sec > 0, at.tv_usec >= 0, at.tv_usec < 1_000_000 else { return .unknown }
         return .at(UInt64(at.tv_sec) * 1_000_000 + UInt64(at.tv_usec))
+    }
+
+    /// How many times the list of a group's members is read again when it grew while it was being read.
+    private static let listTries = 4
+
+    /// Every process of a group with its parent, from the system's process table, or nil when the table could
+    /// not be read. The table answers for the processes of every user. A group without members gives an empty
+    /// list.
+    static func tableMembers(_ group: pid_t) -> [Member]? {
+        guard group > 1 else { return nil }
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PGRP, group]
+        let row = MemoryLayout<kinfo_proc>.stride
+        for _ in 0..<listTries {
+            // The system first says how much room the list needs, then fills that room.
+            var needed = 0
+            guard sysctl(&name, UInt32(name.count), nil, &needed, nil, 0) == 0, needed >= 0 else { return nil }
+            var rows = [kinfo_proc](repeating: kinfo_proc(), count: needed / row + 8)
+            let room = rows.count * row
+            var filled = room
+            var why: Int32 = 0
+            let answer = rows.withUnsafeMutableBytes { bytes -> Int32 in
+                let answer = sysctl(&name, UInt32(name.count), bytes.baseAddress, &filled, nil, 0)
+                why = errno
+                return answer
+            }
+            if answer != 0 {
+                // The group grew past the room in between: the list is read again. Any other error ends it.
+                guard why == ENOMEM else { return nil }
+                continue
+            }
+            guard filled >= 0, filled <= room, filled % row == 0 else { return nil }
+            let found = rows.prefix(filled / row)
+            // A row of another group, or without a process id, means the answer is not the list asked for.
+            guard found.allSatisfy({ $0.kp_eproc.e_pgid == group && $0.kp_proc.p_pid > 0 }) else { return nil }
+            return found.map { Member(pid: $0.kp_proc.p_pid, parent: $0.kp_eproc.e_ppid) }
+        }
+        return nil
     }
 
     /// The start time the system itself reports. It moves with every setting of the clock, so it cannot tell
