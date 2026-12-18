@@ -88,3 +88,355 @@ guard_launcher_quoting() {
   done
   return $found
 }
+
+# The login link and the one-time code are never logged.
+# In scope: every file under Sources whose name, or the name of a folder above it, holds "AccountLogin" in any
+# letter case, and everything in Sources/OrneticLinkRelay. Two rules:
+#   1. No word that writes to a log, to the terminal or to a crash report stands anywhere in such a file.
+#      A comment counts, so nothing has to be parsed: `Swift.print(x)`, `let say = print` and `fatalError(x)`
+#      all carry the word. The words: the printing and logging calls of Swift, Foundation and C, the logger
+#      types, NSException, the calls that stop the program with a message, the two output streams under each
+#      of their names, `fileDescriptor`, the /dev paths that lead to the terminal, and `try!`, which stops the
+#      program with the error in its message. `write(` on its own is forbidden too, and so is `write` behind
+#      Darwin, Glibc, Foundation or Swift, or behind any name when its first argument has no label and a
+#      second follows: `data.write(to: url)` is allowed, `write(fd, …)`, `Darwin.write` and
+#      `AppKit.write(fd, …)` are not.
+#   2. No such file calls a function, or uses a value or a type, that another Swift file builds around such a
+#      write. `func note(_ s: String) { print(s) }` elsewhere makes `note(` and `note {` forbidden here.
+#      `let log = Logger(…)` elsewhere makes `log.` and `log(` forbidden here, along with every function
+#      elsewhere that uses `log`. A static function is forbidden only in a login file that names its type.
+#      A type whose `init`, `subscript` or `callAsFunction` writes may not be named here at all.
+# Two smaller rules hold in scope as well:
+#   - Every line with the word `import` is an import of one of the modules listed in the function. That keeps
+#     out os, OSLog, any logging package and any C module; this check reads no C file.
+#   - The link relay holds no `throw`, `throws` or `rethrows`, and no `try` other than `try?`: an error that
+#     leaves the relay could carry the link with it.
+#
+# A write, in the other files (their `//` comments are skipped): a call of one of the functions of rule 1; a
+# logger type or NSException, wherever it is named; FileHandle.standardError and .standardOutput; `stderr` or
+# `stdout` handed over as a whole argument; the names of their descriptors, their /dev paths, and `write(` or
+# `fileDescriptor:` with 1 or 2; `try!`; and a stop (`fatalError`, `precondition`, `assert` and the like)
+# unless it closes on its line and its message is missing or is one plain string, with no value in it.
+# The files of a program (a folder with a main.swift) are left out, unless a login file sits in that program:
+# nothing can import a program.
+#
+# Rule 2 goes by name, in two passes. The first collects the values that stand for a write: typed as a logger,
+# or set to a logging function, to a closure that writes or to anything else that writes. The second follows
+# the braces of each file and gives every write, and every use of such a value, to all that is open around it:
+# each function, the type (for an `init`, a `subscript`, or a write outside any function) and the value being
+# declared. Where it cannot follow a file, or a write belongs to nothing it can name, the guard fails and
+# names the place. A name it reports that is no logging at all is settled by renaming the code in scope.
+#
+# What this check cannot see; the audit traces these by hand:
+#   - more than one step: a function that calls a wrapper is not itself a wrapper, and a value that only the
+#     second pass finds is not looked for inside other functions;
+#   - a second name for a type that writes (`typealias Voice = Teller`), and a value of such a type declared
+#     in another file; only a second name for a logger type itself is followed;
+#   - a function handed over by its name (`items.forEach(note)`);
+#   - a logger, or a closure that writes, handed on as an argument: the function that takes one is found by
+#     the logger type on its signature line, a bare `keep(log)` is not;
+#   - a static member reached without the name of its type (`.shout(x)`), and a write in a `set` or `didSet`
+#     that an assignment sets off;
+#   - `write(fd, …)` in another file when the descriptor is not written as 1 or 2 on that line, and a /dev
+#     path put together from pieces;
+#   - /* block comments */ in the other files, which are read as code (there are none today);
+#   - the link or the code carried out in an error, in process arguments, in a queue or thread name, in a
+#     file, in an environment variable or in the defaults;
+#   - anything under Tests, and C files, which only the import list keeps out.
+guard_login_no_logging() {
+  local all links list rc hit line dir values derived use
+  local -a scope relay programs others found names
+  links=$(find Sources -type l 2>&1); rc=$?
+  if (( rc )); then print -r -- "search failed (find exit $rc): $links"; return 1; fi
+  if [[ -n $links ]]; then
+    print -rl -- "a link under Sources, which this check cannot read through:" "$links"; return 1
+  fi
+  all=$(find Sources -type f 2>&1); rc=$?
+  if (( rc )); then print -r -- "search failed (find exit $rc): $all"; return 1; fi
+  list=$(grep -iE -- '/[^/]*accountlogin[^/]*(/|$)|^sources/orneticlinkrelay/' <<< "$all" 2>&1); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $list"; return 1; fi
+  scope=(${(f)list})
+  if (( ! ${#scope} )); then print -r -- "no in-app login file found under Sources"; return 1; fi
+  for line in $scope; do
+    if [[ ${line:l} == sources/orneticlinkrelay/* ]]; then relay+=($line); fi
+  done
+  # A program is a folder with a main.swift. Nothing can import one, so only its own files can call it.
+  for line in ${(f)all}; do
+    if [[ ${line:t} == main.swift && ${line:h:h} == Sources ]]; then programs+=(${line:h}); fi
+  done
+  for line in $scope; do dir=${line#*/}; programs=(${programs:#Sources/${dir%%/*}}); done
+  for line in ${(f)all}; do
+    [[ ${line:l} == *.swift ]] || continue
+    (( ${scope[(Ie)$line]} )) && continue
+    dir=${line#*/}
+    (( ${programs[(Ie)Sources/${dir%%/*}]} )) && continue
+    others+=($line)
+  done
+  if (( ! ${#others} )); then print -r -- "no other Swift file found under Sources"; return 1; fi
+
+  # No backslash in these patterns: grep and awk both read them. $t lets a name stand in backticks.
+  local b='(^|[^[:alnum:]_])' e='([^[:alnum:]_]|$)' t='`?'
+  local calls='print|debugPrint|dump|NSLog|NSLogv|CFLog|CFLogv|_*os_log[[:alnum:]_]*|_*os_signpost[[:alnum:]_]*|syslog|vsyslog|asl_[[:alnum:]_]+|CFShow|CFShowStr|fputs|fputc|fputws|fputwc|putc|putw|putwc|putchar|putwchar|putc_unlocked|putchar_unlocked|fprintf|vfprintf|printf|vprintf|dprintf|vdprintf|puts|perror|psignal|psiginfo|herror|vwarn|vwarnx|vwarnc|verr|verrx|verrc'
+  local makers='Logger|OSLog|OSSignposter'
+  local stops='fatalError|assertionFailure|preconditionFailure'
+  local dev='/dev/(stderr|stdout|tty|console|fd)'
+
+  # Rule 1.
+  local words="$calls|$makers|$stops|precondition|assert|fwrite|writev|pwritev|pwrite|NSException|standardError|standardOutput|stderr|stdout|__stderrp|__stdoutp|STDERR_FILENO|STDOUT_FILENO|fileDescriptor"
+  local strict="$b($words)$e|try!|(^|[^[:alnum:]_.])write${t}[[:space:]]*[(]|[.][[:space:]]*write${t}[[:space:]]*[(][^,:]*,|$b(Darwin|Glibc|Foundation|Swift)[[:space:]]*[.][[:space:]]*write$e|$dev"
+  hit=$(grep -nE -- "$strict" "${scope[@]}" /dev/null 2>&1); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  if (( rc == 0 )); then found+=("a word that writes to a log, the terminal or a crash report:" "$hit"); fi
+  local mods='Foundation|Darwin|Dispatch|AppKit|SwiftUI|Combine|Security|CryptoKit|AuthenticationServices|ProfileKit|DeckPresenter|ProfileDeckUI'
+  local import="^[[:space:]]*(@[[:alnum:]_]+[[:space:]]+)*((public|package|internal|fileprivate|private)[[:space:]]+)?import[[:space:]]+((struct|class|enum|protocol|typealias|func|let|var)[[:space:]]+)?($mods)([.][[:alnum:]_]+)*[[:space:]]*\$"
+  hit=$(awk -v word="${b}import$e" -v ok="$import" '
+    $0 ~ word && $0 !~ ok { print FILENAME ":" FNR ":" $0 }' "${scope[@]}" 2>&1); rc=$?
+  if (( rc )); then print -r -- "search failed (awk exit $rc): $hit"; return 1; fi
+  if [[ -n $hit ]]; then found+=("an import other than the modules the login may use:" "$hit"); fi
+  if (( ${#relay} )); then
+    hit=$(grep -nE -- "$b(throw|throws|rethrows)$e|${b}try([^[:alnum:]_?]|\$)" "${relay[@]}" /dev/null 2>&1); rc=$?
+    if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+    if (( rc == 0 )); then found+=("a throw, or a try other than try?, in the link relay:" "$hit"); fi
+  fi
+
+  # Rule 2. A write, as it looks in the other files. A stop is judged apart, in the second pass.
+  local handed='[(,][[:space:]]*(stderr|stdout)[[:space:]]*[,)]'
+  local fd='((Int32|CInt)[[:space:]]*[(][[:space:]]*[12][[:space:]]*[)]|[12])'
+  local write="$b($calls)${t}[[:space:]]*[(]|$b($makers|NSException)$e|FileHandle[[:space:]]*[.][[:space:]]*standard(Error|Output)|(return[[:space:]]|[=(,:{[])[[:space:]]*[.]standard(Error|Output)$e|$b(STDERR_FILENO|STDOUT_FILENO|__stderrp|__stdoutp)$e|$dev|${b}write${t}[[:space:]]*[(][[:space:]]*${fd}[[:space:]]*,|fileDescriptor:[[:space:]]*${fd}$e"
+  # How a name is used: a value by a call, a member or the end of its line; a function by a call.
+  local as_value="[[:space:]]*([?!]*[[:space:]]*[(.]|\$)" as_call='[[:space:]]*[?!]?[[:space:]]*[({]'
+
+  # First pass: the values that stand for a write. Typed as a logger, or set to a logging function by its
+  # name, to a closure that writes, or to anything else that writes.
+  local bind="^(:[^=]*)?=[[:space:]]*(([[:alnum:]_]+[.])?($calls|$stops|precondition|assert)[[:space:]]*(\$|[,;)]|as[[:space:]])|[.]standard(Error|Output)$e|[{][^}]*($write)|[^;{}]*($write))|^:[^=,;{)]*$b($makers)$e"
+  values=$(awk -v bind="$bind" '
+    FNR == 1 { held = "" }
+    held == "" && $0 !~ /(let|var|typealias)[ \t]/ { next }
+    { line = $0; sub(/(^|[ \t])\/\/.*$/, "", line); gsub(/`/, "", line); gsub(/[={]/, "& ", line)
+      if (held != "") { line = held " " line; held = "" }
+      if (line ~ /=[ \t]*$/) { held = line; next }
+      if (line !~ /(^|[^A-Za-z0-9_])(let|var|typealias)[ \t]/) next
+      rest = line
+      while (match(rest, /((^|[^A-Za-z0-9_])(let|var|typealias)[ \t]+|,[ \t]*)[A-Za-z_][A-Za-z0-9_]*[ \t]*[:=]/)) {
+        n = substr(rest, RSTART, RLENGTH - 1); rest = substr(rest, RSTART + RLENGTH - 1)
+        sub(/[ \t]+$/, "", n); sub(/^.*[^A-Za-z0-9_]/, "", n)
+        if (rest ~ bind && !(n in seen)) { seen[n] = 1; print "value " n " " FILENAME ":" FNR }
+      } }' "${others[@]}" 2>&1); rc=$?
+  if (( rc )); then print -r -- "search failed (awk exit $rc): $values"; return 1; fi
+  for line in ${(f)values}; do line=${line#* }; names+=("${line%% *}"); done
+  use="$write|$handed|try!"
+  if (( ${#names} )); then use="$use|$b(${(j:|:)names})${t}${as_value}"; fi
+
+  # Second pass: what each write sits in. It follows the braces of every other file, with comments and the
+  # text of strings set aside, and keeps the declarations that are open on the line of a write.
+  derived=$(awk -v use="$use" '
+    function hashes(n) { return substr("################################", 1, n) }
+    function spaces(n) { while (length(SP) < n) SP = SP SP "        "; return substr(SP, 1, n) }
+    function out(k, n) { if (!((k, n) in done)) { done[k, n] = 1; print k " " n " " file ":" at } }
+    function lost(why) { print "opaque - " file ":" at ": " why }
+    # The length of the string that opens s, h hash signs and its quote first; 0 when it does not close.
+    function strlen_(s, h,    i, n, c, d, k, m) {
+      i = h + 2; n = length(s)
+      while (i <= n) {
+        if (!match(substr(s, i), /["\\]/)) return 0
+        i += RSTART - 1; c = substr(s, i, 1)
+        if (c == "\"") { if (h == 0 || substr(s, i + 1, h) == hashes(h)) return i + h; i++; continue }
+        if (h > 0 && substr(s, i + 1, h) != hashes(h)) { i++; continue }
+        i += 1 + h
+        if (substr(s, i, 1) != "(") { i++; continue }
+        d = 1; i++
+        while (d > 0) {
+          if (!match(substr(s, i), /[()"#]/)) return 0
+          i += RSTART - 1; c = substr(s, i, 1)
+          if (c == "(") { d++; i++; continue }
+          if (c == ")") { d--; i++; continue }
+          k = 0
+          if (c == "#") { match(substr(s, i), /^#+/); k = RLENGTH; if (substr(s, i + k, 1) != "\"") { i += k; continue } }
+          m = strlen_(substr(s, i), k); if (!m) return 0
+          i += m
+        }
+      }
+      return 0
+    }
+    # Inside a block of text in three quotes: the place after its closing mark on this line, or 0.
+    function mlend(s,    i) {
+      i = 1
+      while (match(substr(s, i), /"""|\\/)) {
+        i += RSTART - 1
+        if (substr(s, i, 1) == "\\") { i += (MLH == 0 || substr(s, i + 1, MLH) == hashes(MLH)) ? 2 + MLH : 1; continue }
+        if (MLH == 0 || substr(s, i + 3, MLH) == hashes(MLH)) return i + 3 + MLH
+        i++
+      }
+      return 0
+    }
+    # Splits a line into C, the code with its comment gone, and B, the same with the text of strings blank.
+    function scan(s,    p, c, h, n) {
+      C = ""; B = ""
+      if (ML) {
+        n = mlend(s); if (!n) { C = s; B = spaces(length(s)); return }
+        C = substr(s, 1, n - 1); B = spaces(n - 1); s = substr(s, n); ML = 0
+      } else if (s ~ /^[ \t]*\/\//) return
+      while (match(s, /["\/#]/)) {
+        p = RSTART; c = substr(s, p, 1); h = 0
+        if (c == "/") {
+          if (substr(s, p + 1, 1) == "/") { s = substr(s, 1, p - 1); break }
+          C = C substr(s, 1, p); B = B substr(s, 1, p); s = substr(s, p + 1); continue
+        }
+        if (c == "#") {
+          match(substr(s, p), /^#+/); h = RLENGTH
+          if (substr(s, p + h, 1) != "\"") { C = C substr(s, 1, p + h - 1); B = B substr(s, 1, p + h - 1); s = substr(s, p + h); continue }
+        }
+        C = C substr(s, 1, p - 1); B = B substr(s, 1, p - 1); s = substr(s, p)
+        if (substr(s, h + 1, 3) == "\"\"\"") { ML = 1; MLH = h; C = C s; B = B spaces(length(s)); s = ""; break }
+        n = strlen_(s, h)
+        if (!n) { lost("cannot follow a string on this line"); C = C s; B = B spaces(length(s)); s = ""; break }
+        C = C substr(s, 1, n); B = B spaces(n); s = substr(s, n + 1)
+      }
+      C = C s; B = B s
+    }
+    # A stop counts as a write unless it closes on its line and its message is missing or one plain literal.
+    function stops(   s, off, p, w, pc, i, k, ch, d, arg, from, want, msg, closed) {
+      s = C; off = 0
+      while (match(s, /fatalError|assertionFailure|preconditionFailure|precondition|assert/)) {
+        p = off + RSTART; w = substr(s, RSTART, RLENGTH); off = p + RLENGTH - 1; s = substr(C, off + 1)
+        if (s ~ /^[A-Za-z0-9_]/) continue
+        pc = (p > 1) ? substr(C, p - 1, 1) : ""
+        if (pc ~ /[A-Za-z0-9_]/) continue
+        if (pc == "." && substr(C, 1, p - 2) !~ /(^|[^A-Za-z0-9_.])Swift[ \t]*$/) continue
+        if (!match(s, /^`?[ \t]*[(]/)) continue
+        i = off + RLENGTH
+        if (substr(B, i, 1) != "(") { wp[++nw] = p; continue }
+        d = 0; arg = 1; from = i + 1; msg = ""; closed = 0; want = (w == "precondition" || w == "assert") ? 2 : 1
+        for (k = i; k <= length(B); k++) {
+          ch = substr(B, k, 1)
+          if (ch == "(" || ch == "[" || ch == "{") d++
+          else if (ch == ")" || ch == "]" || ch == "}") { if (--d == 0) { if (arg == want) msg = substr(C, from, k - from); closed = 1; break } }
+          else if (ch == "," && d == 1) { if (arg == want) msg = substr(C, from, k - from); arg++; from = k + 1 }
+        }
+        if (closed && (msg ~ /^[ \t]*$/ || msg ~ /^[ \t]*"[^"\\]*"[ \t]*$/)) continue
+        wp[++nw] = p
+      }
+    }
+    function push(k, n, st,    i, own) {
+      while (sp > 0 && pend[sp] && lev[sp] >= depth) sp--
+      own = ""
+      for (i = sp; i > 0; i--) if (kind[i] == "type") { own = nm[i]; break }
+      sp++; kind[sp] = k; nm[sp] = n; stat[sp] = st; owner[sp] = own; lev[sp] = depth; pend[sp] = 1; par[sp] = 0
+    }
+    # Names everything open around a write.
+    function attribute(   i, any, ty) {
+      any = 0; ty = ""
+      for (i = 1; i <= sp; i++) {
+        if (kind[i] == "type") { ty = nm[i]; continue }
+        any = 1
+        if (kind[i] == "func") { if (stat[i]) out("static", owner[i] "." nm[i]); else out("function", nm[i]) }
+        else if (kind[i] == "bind" && nm[i] != "") out("value", nm[i])
+        else if (owner[i] != "") out("type", owner[i])
+        else lost("a write that belongs to nothing this check can name")
+      }
+      if (!any) { if (ty != "") out("type", ty); else lost("a write that belongs to nothing this check can name") }
+    }
+    function fin() {
+      if (depth != 0 || ML) lost("cannot follow this file" "\047" "s braces")
+    }
+    function word(s,    n) {
+      if (!match(s, /^[ \t]+`?[A-Za-z_][A-Za-z0-9_.`]*/)) return ""
+      n = substr(s, RSTART, RLENGTH); gsub(/[ \t`]/, "", n); return n
+    }
+    FNR == 1 { if (NR > 1) fin(); depth = 0; sp = 0; ML = 0 }
+    { file = FILENAME; at = FNR
+      scan($0)
+      if (C ~ /^[ \t]*$/) next
+      nw = 0
+      if (C ~ use && C !~ /^[ \t]*(@[A-Za-z_]+[ \t]+)*([a-z]+[ \t]+)?import[ \t]+([a-z]+[ \t]+)?[A-Za-z0-9_.]+[ \t]*$/) {
+        s = C; off = 0
+        while (match(s, use)) {
+          wp[++nw] = off + RSTART; adv = RSTART + RLENGTH - 2; if (adv < RSTART) adv = RSTART
+          off += adv; s = substr(s, adv + 1)
+        }
+      }
+      if (C ~ /fatalError|assertionFailure|preconditionFailure|precondition|assert/) stops()
+      for (i = 2; i <= nw; i++) for (j = i; j > 1 && wp[j - 1] > wp[j]; j--) { x = wp[j]; wp[j] = wp[j - 1]; wp[j - 1] = x }
+      wi = 1; mod = 0
+      if (B ~ /[{}]/ || (sp > 0 && pend[sp]) || B ~ /(^|[^A-Za-z0-9_.`])(struct|class|enum|actor|extension|protocol|func|init|deinit|subscript|let|var|typealias|static)([^A-Za-z0-9_]|$)/) {
+        s = B; off = 0
+        while (match(s, /[{}()]|struct|class|enum|actor|extension|protocol|func|deinit|init|subscript|let|var|typealias|static/)) {
+          q = off + RSTART; tok = substr(s, RSTART, RLENGTH); off = q + RLENGTH - 1; s = substr(B, off + 1)
+          if (wi <= nw && wp[wi] < q) { attribute(); while (wi <= nw && wp[wi] < q) wi++ }
+          if (tok == "{") {
+            depth++
+            if (sp > 0 && pend[sp] && lev[sp] == depth - 1 && par[sp] == 0) { pend[sp] = 0; blk[depth] = (kind[sp] == "type") ? "type" : "body" }
+            else blk[depth] = "other"
+          } else if (tok == "}") {
+            while (sp > 0 && pend[sp] && lev[sp] >= depth) sp--
+            if (sp > 0 && !pend[sp] && lev[sp] == depth - 1) { if (kind[sp] == "bind") pend[sp] = 1; else sp-- }
+            if (--depth < 0) { lost("cannot follow this file" "\047" "s braces"); depth = 0 }
+          } else if (tok == "(") { if (sp > 0 && pend[sp] && lev[sp] == depth) par[sp]++
+          } else if (tok == ")") { if (sp > 0 && pend[sp] && lev[sp] == depth && par[sp] > 0) par[sp]--
+          } else {
+            if (q > 1 && substr(B, q - 1, 1) ~ /[A-Za-z0-9_.`]/) continue
+            if (s ~ /^[A-Za-z0-9_]/) continue
+            if (sp > 0 && pend[sp] && lev[sp] == depth && par[sp] > 0) continue
+            intype = (depth > 0 && blk[depth] == "type")
+            if (tok == "static" || (tok == "class" && s ~ /^[ \t]+(func|var|let|subscript)[^A-Za-z0-9_]/)) { mod = 1; continue }
+            if (tok == "func") {
+              n = word(s)
+              if (n != "") push((n == "callAsFunction") ? "anon" : "func", n, mod && intype)
+              else if (s ~ /^[ \t]*[-+*\/%<>=!&|^~?.]/) push("anon", "", 0)
+            } else if (tok == "init") { if (intype && s ~ /^[?!]?[ \t]*[(<]/) push("anon", "", 0)
+            } else if (tok == "subscript") { if (intype && s ~ /^[ \t]*[(<]/) push("anon", "", 0)
+            } else if (tok == "deinit") { if (intype) push("anon", "", 0)
+            } else if (tok == "let" || tok == "var" || tok == "typealias") {
+              if (depth == 0 || intype) { n = word(s); sub(/[.].*$/, "", n); push("bind", n, 0) }
+            } else { n = word(s); sub(/^.*[.]/, "", n); if (n != "") push("type", n, 0) }
+            mod = 0
+          }
+        }
+      }
+      if (wi <= nw) attribute()
+    }
+    END { if (NR > 0) fin() }' "${others[@]}" 2>&1); rc=$?
+  if (( rc )); then print -r -- "search failed (awk exit $rc): $derived"; return 1; fi
+  for line in ${(f)derived}; do
+    if [[ $line == opaque\ * ]]; then found+=("a place this check cannot follow: ${line#opaque - }"); fi
+  done
+
+  # Then every name the two passes found is looked for in scope.
+  derived=$values$'\n'$derived
+  hit=$(awk -v b="$b" -v e="$e" -v t="$t" -v call="$as_call" -v val="$as_value" '
+    BEGIN {
+      while ((getline line < "-") > 0) {
+        if (split(line, w, " ") < 3 || w[1] == "opaque" || (w[1], w[2]) in known) continue
+        known[w[1], w[2]] = 1
+        n++; kind[n] = w[1]; name[n] = w[2]; origin[n] = substr(line, length(w[1]) + length(w[2]) + 3)
+        short = w[2]; type[n] = ""
+        if (w[1] == "static") { type[n] = w[2]; sub(/[.].*$/, "", type[n]); sub(/^.*[.]/, "", short); kind[n] = "function" }
+        if (w[1] == "value") re[n] = b short t val
+        else if (w[1] == "type") re[n] = b short e
+        else re[n] = b short t call
+        any = any (n > 1 ? "|" : "") short
+      }
+    }
+    function file(   i, j, k, has) {
+      for (i = 1; i <= n; i++) {
+        if (type[i] != "") {
+          has = 0
+          for (j = 1; j <= lines && !has; j++) if (L[j] ~ (b type[i] e)) has = 1
+          if (!has) continue
+        }
+        for (k = 1; k <= cands; k++) { j = cand[k]; if (L[j] ~ re[i]) hits[i] = hits[i] "\n" from ":" j ":" L[j] }
+      }
+      lines = 0; cands = 0
+    }
+    FNR == 1 { if (NR > 1) file(); from = FILENAME }
+    { L[++lines] = $0; if (n && $0 ~ any) cand[++cands] = lines }
+    END {
+      if (NR > 0) file()
+      for (i = 1; i <= n; i++) if (hits[i] != "")
+        print "the " kind[i] " \"" name[i] "\", which " origin[i] " builds around such a write:" hits[i]
+    }' "${scope[@]}" <<< "$derived" 2>&1); rc=$?
+  if (( rc )); then print -r -- "search failed (awk exit $rc): $hit"; return 1; fi
+  if [[ -n $hit ]]; then found+=("$hit"); fi
+  if (( ${#found} )); then print -rl -- "${found[@]}"; return 1; fi
+  return 0
+}

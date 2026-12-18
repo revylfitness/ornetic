@@ -11,7 +11,7 @@ trap 'rm -rf -- "$root"' EXIT
 cp -Rc Sources "$root/Sources" || { print -u2 -- "could not copy Sources"; exit 1 }
 
 bad=()
-typeset -A caught
+typeset -A caught passed
 
 # The guard passes on the copy as it stands.
 clean() {
@@ -48,6 +48,85 @@ changed() {
   print -r -- "$new" > "$root/$file"
   if (cd "$root" && $guard) > /dev/null 2>&1; then bad+=("$guard did not catch: $label"); else caught[$guard]=$(( ${caught[$guard]:-0} + 1 )); fi
   cp -c "$file" "$root/$file" || bad+=("could not restore $file")
+}
+
+# Text is added to one or more files in the copy (file, text, file, text, …).
+plant() {
+  local file text
+  for file text in "$@"; do mkdir -p "$root/${file:h}"; print -r -- "$text" >> "$root/$file"; done
+}
+
+# Every file given to plant() is put back as it was; one that was new is removed.
+unplant() {
+  local file text
+  for file text in "$@"; do
+    if [[ -e "$file" ]]; then cp -c "$file" "$root/$file" || bad+=("could not restore $file"); else rm -f -- "$root/$file"; fi
+  done
+}
+
+# Text is added to one or more files; the guard must fail. For a guard that reads more than one file at a time.
+planted() {
+  local guard=$1 label=$2
+  shift 2
+  plant "$@"
+  if (cd "$root" && $guard) > /dev/null 2>&1; then bad+=("$guard did not catch: $label"); else caught[$guard]=$(( ${caught[$guard]:-0} + 1 )); fi
+  unplant "$@"
+}
+
+# Text is added to one or more files; the guard must still pass, because the text is not what it is for.
+harmless() {
+  local guard=$1 label=$2 out
+  shift 2
+  plant "$@"
+  if out=$(cd "$root" && $guard 2>&1); then passed[$guard]=$(( ${passed[$guard]:-0} + 1 )); else bad+=("$guard fails on harmless text ($label): $out"); fi
+  unplant "$@"
+}
+
+
+# The guard is run in one folder of the copy; it must fail, and what it prints must hold the given words. For a
+# case that could fail for more than one reason: the words tell which reason it was.
+within() {
+  local guard=$1 label=$2 want=$3 dir=$4 out
+  if out=$(cd "$root/$dir" && $guard 2>&1); then bad+=("$guard did not catch: $label")
+  elif [[ "$out" != *"$want"* ]]; then bad+=("$guard caught it for another reason ($label): $out")
+  else caught[$guard]=$(( ${caught[$guard]:-0} + 1 )); fi
+}
+
+# Text is added to one or more files; the guard must fail, and what it prints must hold the given words.
+says() {
+  local guard=$1 label=$2 want=$3
+  shift 3
+  plant "$@"
+  within $guard "$label" "$want" .
+  unplant "$@"
+}
+
+# Stands in for find, grep or awk while failing() runs. The call whose turn is counted down in the copy fails.
+flaky() {
+  local tool=$1 left
+  shift
+  if [[ -e "$root/fail-$tool" ]]; then
+    left=$(( $(<"$root/fail-$tool") - 1 ))
+    print -r -- $left > "$root/fail-$tool"
+    if (( left == 0 )); then print -r -- "made to fail"; return 2; fi
+  fi
+  command $tool "$@"
+}
+
+# One call of find, grep or awk is made to fail: the nth one the guard makes. The guard must fail and say that the
+# search failed. Text is added first, as for planted().
+failing() {
+  local guard=$1 tool=$2 nth=$3 out
+  shift 3
+  plant "$@"
+  print -r -- $nth > "$root/fail-$tool"
+  if out=$(cd "$root" && {
+      find() { flaky find "$@" }; grep() { flaky grep "$@" }; awk() { flaky awk "$@" }
+      $guard 2>&1 }); then bad+=("$guard passes when $tool fails (call $nth)")
+  elif [[ "$out" != *"search failed ($tool exit 2): made to fail"* ]]; then bad+=("$guard does not say that $tool failed (call $nth): $out")
+  else caught[$guard]=$(( ${caught[$guard]:-0} + 1 )); fi
+  rm -f -- "$root/fail-$tool"
+  unplant "$@"
 }
 
 g=guard_login_argument
@@ -93,7 +172,355 @@ seeded $g "other text written straight to a file" $launcher '        try body.wr
 missing $g $launcher
 clean $g
 
-for g in guard_login_argument guard_launcher_quoting; do
-  print -r -- "$g: passes when clean, caught ${caught[$g]:-0} seeded cases"
+g=guard_login_no_logging
+prompt=Sources/DeckPresenter/AccountLoginPrompt.swift
+policy=Sources/DeckPresenter/AccountLoginLinkPolicy.swift
+other=Sources/ProfileKit/Core/Seeded.swift
+third=Sources/DeckPresenter/SeededLog.swift
+relay=Sources/OrneticLinkRelay/Relay.swift
+lab=Sources/GatewayLab/Seeded.swift
+word="a word that writes to a log"
+import="an import other than the modules"
+clean $g
+
+# Rule 1 reads the login files alone, so its cases run on a copy with one login file and one other file: the
+# guard is quicker there. Each line holds one forbidden thing and nothing else the guard could catch.
+small() { local root=$root/small; "$@" }
+mkdir -p "$root/small/${prompt:h}" "$root/small/Sources/ProfileKit/Core" \
+  && cp -c $prompt "$root/small/$prompt" \
+  && cp -c Sources/ProfileKit/Core/Support.swift "$root/small/Sources/ProfileKit/Core/Support.swift" \
+  || bad+=("could not make the small copy")
+small clean $g
+for name in print debugPrint dump NSLog NSLogv CFLog CFLogv os_log os_log_error _os_log_impl os_signpost \
+    _os_signpost_emit_with_name_impl syslog vsyslog asl_send asl_log CFShow CFShowStr fputs fputc fputws fputwc \
+    putc putw putwc putchar putwchar putc_unlocked putchar_unlocked fprintf vfprintf printf vprintf dprintf vdprintf \
+    puts perror psignal psiginfo herror vwarn vwarnx vwarnc verr verrx verrc; do
+  small says $g "a call of $name in a login file" "$word" $prompt "        $name(shown)"
+done
+for name in Logger OSLog OSSignposter fatalError assertionFailure preconditionFailure precondition assert fwrite \
+    writev pwritev pwrite NSException standardError standardOutput stderr stdout __stderrp __stdoutp STDERR_FILENO \
+    STDOUT_FILENO fileDescriptor; do
+  small says $g "the word $name in a login file" "$word" $prompt "        _ = $name"
+done
+for name in stderr stdout tty console fd/2; do
+  small says $g "the path /dev/$name in a login file" "$word" $prompt "        let path = \"/dev/$name\""
+done
+small says $g "a qualified call" "$word" $prompt '        Swift.print(link)'
+small says $g "a logging function taken by its name" "$word" $prompt '        let say: (String) -> Void = Swift.print'
+small says $g "a call left in a comment" "$word" $prompt '        // print(code.shown())'
+small says $g "a forced try" "$word" $prompt '        let url = try! make(link)'
+small says $g "a write to descriptor 1" "$word" $prompt '        write(1, bytes, bytes.count)'
+small says $g "a write to a descriptor in a cast" "$word" $prompt '        write(Int32(2), bytes, bytes.count)'
+small says $g "a write to a descriptor held in a value" "$word" \
+  $prompt $'        let errFD: Int32 = 2\n        write(errFD, bytes, bytes.count)'
+small says $g "a write split over two lines" "$word" $prompt $'        write(\n            2, bytes, bytes.count)'
+small says $g "write taken by its name" "$word" $prompt '        let put = Darwin.write'
+small says $g "write called through another module" "$word" $prompt '        AppKit.write(2, bytes, bytes.count)'
+small says $g "a file handle on a descriptor" "$word" $prompt '        let sink = FileHandle(fileDescriptor: Int32(2))'
+small says $g "a file handle split over two lines" "$word" \
+  $prompt $'        let sink = FileHandle(fileDescriptor:\n            1)'
+small harmless $g "writes to a file" \
+  $prompt $'        try data.write(to: url)\n        try data.write(to: url, options: .atomic)\n        try FileOps.atomicWrite(data, to: url)'
+
+# The imports a login file may hold.
+small says $g "an import of os" "$import" $prompt 'import os'
+small says $g "an import of one part of os" "$import" $prompt 'import struct os.OSAllocatedUnfairLock'
+small says $g "an import of a logging package" "$import" $prompt 'import Logging'
+small says $g "an import of a C module" "$import" $prompt 'import CLoginShim'
+small says $g "an import of another module of this app" "$import" $prompt 'import GatewayControl'
+small says $g "an import of os behind an attribute" "$import" $prompt '@_implementationOnly import os'
+small says $g "an import split over two lines" "$import" $prompt $'import\n    os'
+small says $g "an import of a module named behind an allowed one" "$import" $prompt 'import os.Foundation'
+small says $g "an import with a word that is no kind of declaration" "$import" $prompt 'import some Foundation'
+small harmless $g "the imports that are allowed" \
+  $prompt $'import Foundation\n@testable import ProfileKit\n@preconcurrency import Dispatch\npublic import SwiftUI\nimport struct Foundation.URL\nimport Darwin.C'
+
+# The link relay: rule 1 holds there, and nothing in it throws.
+relayed="in the link relay"
+small says $g "a throw in a relay folder named in lower case" "$relayed" Sources/orneticlinkrelay/Relay.swift 'throw RelayError.closed'
+rmdir "$root/small/Sources/orneticlinkrelay" || bad+=("could not remove the relay folder named in lower case")
+small says $g "a write in the link relay" "$word" $relay 'print(CommandLine.arguments[1])'
+small says $g "a throw in the link relay" "$relayed" $relay 'throw RelayError.closed'
+small says $g "a throwing function in the link relay" "$relayed" $relay 'func send(_ link: URL) throws {}'
+small says $g "a rethrowing function in the link relay" "$relayed" $relay 'func each() rethrows {}'
+small says $g "a try in the link relay" "$relayed" $relay 'let sent = try send(link)'
+small says $g "a try at the end of a line in the link relay" "$relayed" $relay $'let sent = try\n    send(link)'
+small harmless $g "a try? in the link relay" $relay 'let sent = try? send(link)'
+small harmless $g "a try in a login file outside the relay" $prompt '        let made = try make(link)'
+
+# What is in scope. Out of scope, this text would be a wrapper that nothing calls, and so would pass.
+shows='func seededShow(_ text: String) { print(text) }'
+says $g "a login file named in lower case" "$word" Sources/ProfileKit/Machine/accountLoginThing.swift "$shows"
+says $g "a file in a folder named AccountLoginViews" "$word" Sources/ProfileDeckUI/AccountLoginViews/Sheet.swift "$shows"
+says $g "a file in a folder named AccountLogin" "$word" Sources/ProfileDeckUI/AccountLogin/SystemAuthSession.swift "$shows"
+says $g "a login file in another module" "$word" Sources/ProfileKit/Machine/AccountLoginProbe.swift "$shows"
+says $g "the link relay as a program" "$word" Sources/OrneticLinkRelay/main.swift "$shows"
+harmless $g "a file whose name only holds Login" Sources/ProfileKit/Machine/LoginAccount.swift "$shows"
+
+# What the guard needs before it can check anything.
+mv "$root/Sources" "$root/Sources.away" || bad+=("could not move Sources away")
+within $g "Sources is gone" "search failed (find exit" .
+mv "$root/Sources.away" "$root/Sources" || bad+=("could not put Sources back")
+ln -s AccountLoginPrompt.swift "$root/Sources/DeckPresenter/Linked.swift" || bad+=("could not make a link")
+within $g "a link under Sources" "a link under Sources" .
+rm -f -- "$root/Sources/DeckPresenter/Linked.swift"
+# With no in-app login file to read, the guard has checked nothing, and says so. The same with no other file.
+mkdir "$root/bare" && cp -Rc Sources "$root/bare/Sources" || bad+=("could not make the copy without login files")
+find "$root/bare/Sources" \( -name 'AccountLogin*' -o -name 'OrneticLinkRelay' \) -prune -exec rm -rf -- {} +
+within $g "no login file to read" "no in-app login file found" bare
+mkdir -p "$root/alone/${prompt:h}" && cp -c $prompt "$root/alone/$prompt" || bad+=("could not make the copy with one file")
+within $g "no other file to read" "no other Swift file found" alone
+# Every search the guard makes, made to fail in turn. The relay file is there so that the relay is searched too.
+for turn in 1 2; do failing $g find $turn $relay 'let sent = try? send(link)'; done
+for turn in 1 2 3; do failing $g grep $turn $relay 'let sent = try? send(link)'; done
+for turn in 1 2 3 4; do failing $g awk $turn $relay 'let sent = try? send(link)'; done
+
+# Rule 2: a function in another file that holds a write, called from a login file.
+writes=(
+  'print(text)'
+  'os_log("%{public}@", text)'
+  'Logger().info("\(text)")'
+  '_ = OSLog(subsystem: "seeded", category: text)'
+  '_ = OSSignposter()'
+  'NSException(name: .genericException, reason: text).raise()'
+  'FileHandle.standardError.write(Data(text.utf8))'
+  'FileHandle.standardOutput.write(Data(text.utf8))'
+  'emit(text, to: .standardError)'
+  '_ = text.withCString { Darwin.write(STDERR_FILENO, $0, strlen($0)) }'
+  '_ = text.withCString { Darwin.write(STDOUT_FILENO, $0, strlen($0)) }'
+  'emit(text, __stderrp)'
+  'emit(text, __stdoutp)'
+  'emit(text, stderr)'
+  'emit(stdout, text)'
+  'try? text.write(toFile: "/dev/tty", atomically: false, encoding: .utf8)'
+  'try? text.write(toFile: "/dev/fd/2", atomically: false, encoding: .utf8)'
+  '_ = text.withCString { write(2, $0, strlen($0)) }'
+  '_ = text.withCString { write(Int32(1), $0, strlen($0)) }'
+  'FileHandle(fileDescriptor: 2).write(Data(text.utf8))'
+  'FileHandle(fileDescriptor: CInt(1)).write(Data(text.utf8))'
+  'fatalError(text)'
+  'fatalError("stopped: " + text)'
+  'fatalError("stopped \(text)")'
+  'Swift.fatalError(text)'
+  'assertionFailure(text)'
+  'preconditionFailure(text)'
+  'precondition(text.isEmpty, text)'
+  'assert(text.isEmpty, text)'
+  '_ = try! parse(text)'
+)
+for body in $writes; do
+  says $g "a function around: $body" 'the function "note"' \
+    $other "func note(_ text: String) { $body }" $prompt '        note(code.shown())'
+done
+says $g "a stop split over two lines" 'the function "halt"' \
+  $other $'func halt(_ text: String) -> Never {\n    fatalError(\n        text)\n}' $prompt '        halt(code.shown())'
+says $g "a wrapper called with a closure" 'the function "note"' \
+  $other 'func note(_ make: () -> String) { print(make()) }' $prompt '        note { code.shown() }'
+says $g "a wrapper added to String" 'the function "voiced"' \
+  $other 'extension String { func voiced() { NSLog("%@", self) } }' $prompt '        code.shown().voiced()'
+says $g "a call written in backticks" 'the function "note"' \
+  $other 'func note(_ text: String) { `print`(text) }' $prompt '        note(code.shown())'
+says $g "a wrapper declared and called in backticks" 'the function "note"' \
+  $other 'func `note`(_ text: String) { print(text) }' $prompt '        `note`(code.shown())'
+says $g "a write after a function inside the wrapper" 'the function "outer"' \
+  $other $'func outer(_ text: String) {\n    func inner() {}\n    inner()\n    print(text)\n}' \
+  $prompt '        outer(code.shown())'
+says $g "a write in a function inside the wrapper" 'the function "outer"' \
+  $other $'func outer(_ text: String) {\n    func inner() { print(text) }\n    inner()\n}' \
+  $prompt '        outer(code.shown())'
+says $g "the second of two functions on one line" 'the function "loud"' \
+  $other 'func quiet() {}; func loud(_ text: String) { print(text) }' $prompt '        loud(code.shown())'
+harmless $g "the first of two functions on one line" \
+  $other 'func quiet() {}; func loud(_ text: String) { print(text) }' $prompt '        quiet()'
+says $g "a logger taken as a parameter" 'the function "relate"' \
+  $other $'func relate(\n    _ text: String,\n    with journal: Logger\n) {\n    journal.info(text)\n}' \
+  $prompt '        relate(code.shown(), with: journal)'
+says $g "a wrapper around a logger declared in backticks" 'the function "note"' \
+  $other $'let `seededLog` = Logger(subsystem: "seeded", category: "seeded")\nfunc note(_ text: String) { seededLog.info("\\(text)") }' \
+  $prompt '        note(code.shown())'
+says $g "a wrapper around a second name for the logger type" 'the function "note"' \
+  $other $'typealias Journal = Logger\nfunc note(_ text: String) { Journal(subsystem: "seeded", category: "seeded").info("\\(text)") }' \
+  $prompt '        note(code.shown())'
+says $g "a wrapper whose signature holds a closure" 'the function "note"' \
+  $other $'func note(_ text: String, mark: () -> String = { "!" }) {\n    print(text + mark())\n}' \
+  $prompt '        note(code.shown())'
+says $g "a wrapper around a logger of a third file" 'the function "relate"' \
+  $other 'let seededLog = Logger(subsystem: "seeded", category: "seeded")' \
+  $third 'func relate(_ text: String) { seededLog.info(text) }' \
+  $prompt '        relate(code.shown())'
+
+# A static function is looked for only in a login file that names its type.
+says $g "a static wrapper" 'the function "Seeded.shout"' \
+  $other $'enum Seeded {\n    static func shout(_ text: String) {\n        print(text)\n    }\n}' \
+  $prompt '        Seeded.shout(code.shown())'
+says $g "a class wrapper" 'the function "Seeded.shout"' \
+  $other 'final class Seeded { class func shout(_ text: String) { print(text) } }' \
+  $prompt '        Seeded.shout(code.shown())'
+says $g "a static wrapper in an extension" 'the function "Seeded.shout"' \
+  $other $'enum Seeded {}\nextension Seeded { static func shout(_ text: String) { print(text) } }' \
+  $prompt '        Seeded.shout(code.shown())'
+harmless $g "a static wrapper whose type no login file names" \
+  $other 'enum Seeded { static func run(_ text: String) { print(text) } }' $prompt '        try process.run()'
+harmless $g "a static wrapper whose type another login file names" \
+  $other 'enum Seeded { static func shout(_ text: String) { print(text) } }' \
+  $prompt '        shout(code.shown())' $policy '        let seeded: Seeded? = nil'
+
+# A type whose making, subscript or call holds a write may not be named in a login file.
+teller='the type "Teller"'
+says $g "a type that writes when made" "$teller" \
+  $other 'struct Teller { init(_ text: String) { print(text) } }' $prompt '        _ = Teller(code.shown())'
+says $g "the same, made with .init" "$teller" \
+  $other 'struct Teller { init(_ text: String) { print(text) } }' $prompt '        let teller: Teller = .init(code.shown())'
+says $g "the same, made with Teller.init" "$teller" \
+  $other 'struct Teller { init(_ text: String) { print(text) } }' $prompt '        _ = Teller.init(code.shown())'
+says $g "a generic init" "$teller" \
+  $other 'struct Teller { init<T>(_ value: T) { print(value) } }' $prompt '        _ = Teller(code.shown())'
+says $g "an init that may fail" "$teller" \
+  $other 'struct Teller { init?(_ text: String) { print(text) } }' $prompt '        _ = Teller(code.shown())'
+says $g "an init after a type inside the type" "$teller" \
+  $other $'struct Teller {\n    struct Part {}\n    init(_ text: String) { print(text) }\n}' $prompt '        _ = Teller(code.shown())'
+says $g "an init after a value of the type" "$teller" \
+  $other $'struct Teller {\n    let name: String\n    init(_ text: String) { print(text); name = text }\n}' $prompt '        _ = Teller(code.shown())'
+says $g "an actor whose init writes" "$teller" \
+  $other 'actor Teller { init(_ text: String) { print(text) } }' $prompt '        _ = Teller(code.shown())'
+says $g "a deinit that writes" "$teller" \
+  $other $'final class Teller {\n    let name = "teller"\n    deinit { print(name) }\n}' $prompt '        _ = Teller()'
+says $g "an operator that writes" "$teller" \
+  $other $'struct Teller {\n    let name = "teller"\n    static func + (a: Teller, b: String) -> Teller { print(b); return a }\n}' \
+  $prompt '        _ = Teller() + code.shown()'
+says $g "a type that is called as a function" "$teller" \
+  $other 'struct Teller { func callAsFunction(_ text: String) { print(text) } }' $prompt '        Teller()(code.shown())'
+says $g "a subscript that writes" "$teller" \
+  $other $'struct Teller {\n    let count = 0\n    subscript(_ text: String) -> Int { print(text); return count }\n}' \
+  $prompt '        _ = Teller()[code.shown()]'
+says $g "a type built on a logger" "$teller" \
+  $other 'final class Teller: Keeper<Logger> {}' $prompt '        _ = Teller()'
+harmless $g "a call of .init inside a function" \
+  $other $'struct Quiet {\n    func twin(_ text: String) -> Quiet {\n        let twin = Quiet.init()\n        print(text)\n        return twin\n    }\n    init() {}\n}' \
+  $prompt '        let quiet: Quiet? = nil'
+
+# A value that stands for a write: a logger, a logging function under another name, a closure that writes.
+logger='the value "seededLog"'
+says $g "a logger in another file" "$logger" \
+  $other 'let seededLog = Logger(subsystem: "seeded", category: "seeded")' $prompt '        seededLog.info("\(link)")'
+says $g "a logger declared in backticks" "$logger" \
+  $other 'let `seededLog` = Logger(subsystem: "seeded", category: "seeded")' $prompt '        seededLog.info("\(link)")'
+says $g "a logger that may be missing" "$logger" \
+  $other 'var seededLog: Logger? = nil' $prompt '        seededLog?.info("\(link)")'
+says $g "a logger whose call starts on the next line" "$logger" \
+  $other 'let seededLog = Logger()' $prompt $'        seededLog\n            .info(link)'
+says $g "a logger declared over two lines" "$logger" \
+  $other $'let seededLog =\n    Logger(subsystem: "seeded", category: "seeded")' $prompt '        seededLog.info("\(link)")'
+says $g "a logger declared over two lines inside a function" "$logger" \
+  $other $'func setUp() {\n    let seededLog =\n        Logger(subsystem: "seeded", category: "seeded")\n    keep(seededLog)\n}' \
+  $prompt '        seededLog.info("\(link)")'
+says $g "a logger declared by its type inside a function" "$logger" \
+  $other $'func setUp() {\n    let seededLog: Logger\n    seededLog = make()\n    keep(seededLog)\n}' \
+  $prompt '        seededLog.info("\(link)")'
+says $g "a logger as the second value of one let" "$logger" \
+  $other 'let seededCount = 1, seededLog = Logger()' $prompt '        seededLog.info("\(link)")'
+says $g "a logger as a typed member" "$logger" \
+  $other 'struct Seeded { let seededLog: os.Logger }' $prompt '        seededLog.info("\(link)")'
+says $g "a logger as a computed static" "$logger" \
+  $other 'enum Seeded { static var seededLog: Logger { .init() } }' $prompt '        Seeded.seededLog.info("\(link)")'
+says $g "a logger type under another name" 'the value "Journal"' \
+  $other 'typealias Journal = Logger' $prompt '        Journal().info("\(link)")'
+says $g "a logging function under another name" 'the value "speak"' \
+  $other 'let speak: (String) -> Void = Swift.print' $prompt '        speak(code.shown())'
+says $g "a logging function cast to another name" 'the value "speak"' \
+  $other 'let speak = NSLog as (String) -> Void' $prompt '        speak(code.shown())'
+says $g "a stop under another name" 'the value "seededHalt"' \
+  $other 'let seededHalt: (String) -> Never = fatalError' $prompt '        seededHalt(code.shown())'
+says $g "a closure that writes" 'the value "seededTell"' \
+  $other 'let seededTell: (String) -> Void = { text in print(text) }' $prompt '        seededTell(code.shown())'
+says $g "a closure that writes, inside a function" 'the value "seededTell"' \
+  $other $'func setUp() {\n    let seededTell: (String) -> Void = { text in print(text) }\n    keep(seededTell)\n}' \
+  $prompt '        seededTell(code.shown())'
+says $g "a closure that writes and may be missing" 'the value "seededTell"' \
+  $other 'var seededTell: ((String) -> Void)? = { text in print(text) }' $prompt '        seededTell?(code.shown())'
+says $g "a closure that writes on its second line" 'the value "seededTell"' \
+  $other $'let seededTell: (String) -> Void = { text in\n    print(text)\n}' $prompt '        seededTell(code.shown())'
+says $g "a handle on standard error" 'the value "seededOut"' \
+  $other 'let seededOut: FileHandle = .standardError' $prompt '        seededOut.write(Data(code.shown().utf8))'
+says $g "a handle from a closure that is called with standard error" 'the value "seededOut"' \
+  $other $'let seededOut: FileHandle = { handle in\n    handle\n}(FileHandle.standardError)' \
+  $prompt '        seededOut.write(Data(code.shown().utf8))'
+says $g "a handle on standard error inside a function" 'the value "seededOut"' \
+  $other $'func setUp() {\n    let seededOut: FileHandle = .standardError\n    keep(seededOut)\n}' \
+  $prompt '        seededOut.write(Data(code.shown().utf8))'
+harmless $g "a longer name that starts like a logger's" \
+  $other 'let seededLog = Logger()' $prompt '        _ = seededLogs.count'
+
+# A program cannot be imported: a write there is out of reach, unless a login file sits in the same program.
+harmless $g "a wrapper in a program" \
+  $lab 'func labNote(_ text: String) { print(text) }' $prompt '        labNote(code.shown())'
+says $g "a wrapper in a program that holds a login file" 'the function "labNote"' \
+  $lab 'func labNote(_ text: String) { print(text) }' Sources/GatewayLab/AccountLoginLab.swift '        labNote(code.shown())'
+
+# Where the guard cannot tell what a write belongs to, or cannot follow a file, it fails and says where.
+says $g "a write at the top of a file" "belongs to nothing this check can name" $other 'print("seeded")'
+says $g "a brace that is never closed" "cannot follow this file" $other 'func broken() {'
+says $g "a brace that closes nothing" "cannot follow this file" $other '}'
+says $g "a string that is never closed" "cannot follow a string" $other 'let broken = "abc'
+
+# What must pass.
+harmless $g "forbidden words in the comments of another file" \
+  $other $'// print(text), Logger, fatalError(text), try! and a block in """ three quotes\nfunc tidy() {}  // NSLog("%@", text)\nlet seededPlain = 1  // Logger()' \
+  $prompt $'        tidy()\n        _ = seededPlain.description'
+harmless $g "a comment that names a write inside a function" \
+  $other $'func tidy(_ text: String) {\n    // print(text)\n    _ = text  // print(text)\n}' $prompt '        tidy(code.shown())'
+harmless $g "a wrapper that nothing calls" $other 'func note(_ text: String) { print(text) }'
+harmless $g "a call that no other file wraps" $prompt '        note(code.shown())'
+harmless $g "an argument label named stderr" \
+  $other 'func outcome(_ r: ProcessResult) -> PDError { .cliFailed(command: "", status: r.status, stderr: r.stderr) }' \
+  $prompt '        _ = outcome(result)'
+harmless $g "a stop with one plain literal" \
+  $other 'func unreachable() -> Never { fatalError("not used") }' $prompt '        unreachable()'
+harmless $g "stops that say nothing of their own" \
+  $other $'func settle(_ ok: Bool) {\n    precondition(ok, "never b")\n    assert(ok)\n    if !ok { assertionFailure("never a") }\n    if !ok { preconditionFailure() }\n    if !ok { fatalError("never c") }\n}' \
+  $prompt '        settle(true)'
+harmless $g "an error case named precondition" \
+  $other 'func checkedText(_ text: String) throws { throw PDError.precondition("no text") }' \
+  $prompt '        try checkedText(code.shown())'
+harmless $g "a member named like a stop" \
+  $other 'func judge(_ text: String) -> Verdict { Verdict.assertionFailure(text) }' \
+  $prompt '        _ = judge(code.shown())'
+harmless $g "values declared before an init that may fail and a generic init" \
+  $other $'struct Teller {\n    let label = "teller"\n    init?(_ text: String) { print(text) }\n}\nstruct Crier {\n    let title = "crier"\n    init<T>(_ value: T) { print(value) }\n}' \
+  $prompt '        _ = label.count + title.count'
+harmless $g "a logger that a protocol asks for and no login file uses" \
+  $other $'protocol Speaker {\n    var seededLog: Logger { get }\n}'
+harmless $g "a file under Sources that is not Swift" Sources/ProfileKit/Core/Seeded.txt 'print(text) {'
+harmless $g "an import of OSLog in a file that writes nothing" \
+  $other $'import OSLog\nfunc plain() {}' $prompt '        plain()'
+harmless $g "a value made from a parameter named stdout" \
+  $other $'func decodeSeeded(_ stdout: String) -> Int {\n    guard let seededValue = Int(stdout) else { return 0 }\n    return seededValue\n}' \
+  $prompt '        _ = seededValue.description'
+harmless $g "a pipe set as the standard error of a process" \
+  $other 'func wire(_ process: Process, _ pipe: Pipe) { process.standardError = pipe }' $prompt '        wire(process, pipe)'
+harmless $g "names that only hold the word print" \
+  $other $'func blueprint(_ text: String) -> String { text }\nfunc imprint(_ text: String) -> String { text }' \
+  $prompt $'        _ = blueprint(code.shown())\n        _ = imprint(code.shown())'
+harmless $g "descriptors other than 1 and 2" \
+  $other 'func far(_ text: String) { _ = write(12, text, text.utf8.count); _ = FileHandle(fileDescriptor: 12) }' \
+  $prompt '        far(code.shown())'
+harmless $g "a requirement of a protocol, before a function that writes" \
+  $other $'protocol Speaker {\n    func voice(_ text: String)\n    var name: String { get }\n}\nfunc loud(_ text: String) { print(text) }' \
+  $prompt '        speaker.voice(code.shown())'
+harmless $g "strings that hold braces, slashes and quotes" \
+  $other 'func seededShapes(_ text: String) -> String {
+    let a = "https://example.com/{x}"
+    let b = #"raw "quoted" \(text) } { // not a comment"#
+    let c = "n \(text.map { "\($0)}" }.joined()) {"
+    let d = """
+        { { not code } "
+        """
+    return a + b + c + d
+}' \
+  $prompt '        _ = seededShapes(code.shown())'
+clean $g
+
+for g in guard_login_argument guard_launcher_quoting guard_login_no_logging; do
+  print -r -- "$g: passes when clean, caught ${caught[$g]:-0} seeded cases, passed ${passed[$g]:-0} harmless ones"
 done
 if (( ${#bad} )); then print -rl -- "${bad[@]}"; exit 1; fi

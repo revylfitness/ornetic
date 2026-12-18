@@ -103,6 +103,11 @@ step "launch scripts hold only quoted values"
 # Scripts for Terminal and the commands in ~/.local/bin take nothing but fixed text and quoted values.
 out=$(guard_launcher_quoting) || { print -r -- "$out"; failed+=("launch script quoting"); }
 
+step "the login link and code are never logged"
+# No file of the in-app login writes to a log, the terminal or a crash report, itself or through a function
+# or a value that another file builds around such a write.
+out=$(guard_login_no_logging) || { print -r -- "$out"; failed+=("login logging"); }
+
 step "guards catch a seeded line"
 # Each guard in scripts/guards.zsh must fail on a throwaway copy of Sources with one forbidden line added.
 zsh scripts/guard-tests.zsh || failed+=("guard tests")
