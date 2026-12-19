@@ -462,8 +462,9 @@ public final class AppModel {
         case .accountDetails(let slug): selection = .account(slug)
         case .openAccount(let slug): open(slug, folder: nil)
         case .logIn(let slug):
-            // No control carried a reference here, so the press goes by the one the last load made.
-            logIn(slug, reference: loginReference(slug))
+            // No control carried a reference here, and none is looked up now: a name alone does not say which
+            // folder the press was made for. The coordinator refuses a press that comes without one.
+            logIn(slug, reference: nil)
         case .undo(let id): Task { await undo(id) }
         case .codexSkills(let slug): Task { await addNewCodexSkills(slug) }
         case .antigravitySkills(let slug): Task { await addNewAntigravitySkills(slug) }

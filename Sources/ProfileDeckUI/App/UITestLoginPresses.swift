@@ -96,6 +96,42 @@ extension UITest {
         } else {
             h.fail("the Dock menu has no Log In row for \(otherName): \(dock.items.map(\.title))")
         }
+
+        // The same press from the Dock while the New Account sheet is up. The main window can show one sheet, so
+        // the warning waits behind that sheet with nobody having answered it, and goes up once the sheet has gone.
+        h.press("account.add")
+        let adding = r.wait("the New Account sheet before a press from the Dock", timeout: 5) {
+            m.sheet == .newAccount && h.node("newAccount.create", inSheet: true) != nil
+        }
+        let behind = DeckDelegate.dockMenu(m)
+        if adding, let index = behind.items.firstIndex(where: { $0.title == "Log In to \(otherName)" }) {
+            let when = "a Dock row pressed while the New Account sheet is up"
+            before = r.seen
+            behind.performActionForItem(at: index)
+            let decided = r.wait("\(when): the warning", timeout: 5) { login.sheet != nil }
+            // The window is given time to do whatever it would do with a second sheet.
+            h.settle(4)
+            h.check(decided && login.sheet?.warning == .claudeHasLogin && login.sheet?.name == otherName,
+                    "\(when): the warning is \(String(describing: login.sheet?.warning)) for \(login.sheet?.name ?? "nobody")")
+            h.check(m.sheet == .newAccount && m.shownLoginSheet == nil,
+                    "\(when): the main window shows \(String(describing: m.sheet)) and the warning \(String(describing: m.shownLoginSheet?.warning))")
+            let up = h.sheetRoot?.all() ?? []
+            h.check(up.contains { $0.id == "newAccount.create" } && !up.contains { $0.id == "login.sheet.text" },
+                    "\(when): the sheet on the main window is not the New Account sheet")
+            h.check(r.seen == before && login.state == .idle, "\(when): something was started behind the sheets: \(r.seen)")
+            h.press("sheet.cancel", inSheet: true)
+            r.wait("\(when): the New Account sheet to go", timeout: 5) { m.sheet == nil }
+            if r.expectWarning(.claudeHasLogin, name: otherName, "the Dock's warning once the New Account sheet has gone") {
+                h.check(r.seen == before, "something was started behind the warning that waited: \(r.seen)")
+                h.press("login.sheet.button.cancel", inSheet: true)
+                r.expectNoWarning("Cancel on the warning that waited behind the New Account sheet")
+                r.checkNothingStarted(since: before, "Cancel on the warning that waited behind the New Account sheet")
+            }
+            r.checkMainWindowClear("the warning that waited behind the New Account sheet, answered")
+        } else {
+            h.closeSheet()
+            h.fail("no New Account sheet with a Dock row for \(otherName) behind it: \(behind.items.map(\.title))")
+        }
         r.finish()
     }
 

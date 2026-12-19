@@ -24,7 +24,8 @@ public final class LoginStandIn: @unchecked Sendable {   // every stored value i
         public var machine = AccountLoginCapabilities.Machine(macOSMajor: nil, browser: nil, browserMajor: nil)
         /// The login lock's answer to a press. Nil gives the lock, with a hold that starts nothing.
         public var lock: AccountLoginTake?
-        /// The login lock's answer to Remove Account. Nil gives the lock.
+        /// The login lock's answer to Remove Account. Nil gives the lock, unless a press was given the lock and
+        /// has not given it back: then the answer is that the lock is in use here, for a decision or for an attempt.
         public var removalLock: AccountLoginTake?
         /// The account check's answer. Nil compares the reference a press carries with the one from the last load.
         public var target: AccountLoginProbe.Target?
@@ -51,6 +52,9 @@ public final class LoginStandIn: @unchecked Sendable {   // every stored value i
     private var held = Answers()
     private var references: [String: AccountRef] = [:]
     private var noLogin: Set<String> = []
+    /// Each lock that a press was given and has not given back, with what it is held for now.
+    private var out: [UInt64: AccountLoginLock.Purpose] = [:]
+    private var given: UInt64 = 0
 
     public init() {}
 
@@ -79,9 +83,41 @@ public final class LoginStandIn: @unchecked Sendable {   // every stored value i
             release: {})
     }
 
-    func take() -> AccountLoginTake { answers.lock ?? .taken(Self.idleHold) }
+    /// The lock for a press. A lock that is given is remembered until it is given back, and so is its turning
+    /// into an attempt's lock, so that Remove Account can be told the lock is in use, as the real lock tells it.
+    func take() -> AccountLoginTake {
+        guardian.withLock {
+            let answer = held.lock ?? .taken(Self.idleHold)
+            guard case .taken(let hold) = answer else { return answer }
+            given += 1
+            let number = given
+            out[number] = .decision
+            var noted = hold
+            noted.turnIntoAttempt = {
+                let turned = hold.turnIntoAttempt()
+                if turned { self.guardian.withLock { if self.out[number] != nil { self.out[number] = .attempt } } }
+                return turned
+            }
+            // The lock counts as given back only once its own giving back has returned.
+            noted.release = {
+                hold.release()
+                self.guardian.withLock { self.out[number] = nil }
+            }
+            return .taken(noted)
+        }
+    }
 
-    func removalTake() -> AccountLoginTake { answers.removalLock ?? .taken(Self.idleHold) }
+    /// The lock for Remove Account. An answer that was told is the answer. Without one, a lock that a press was
+    /// given and has not given back is in use here: for an attempt if any such lock was turned into one, and for
+    /// a decision otherwise. Only when no such lock is out is the lock given.
+    func removalTake() -> AccountLoginTake {
+        guardian.withLock {
+            if let told = held.removalLock { return told }
+            if out.values.contains(.attempt) { return .heldHere(.attempt) }
+            if !out.isEmpty { return .heldHere(.decision) }
+            return .taken(Self.idleHold)
+        }
+    }
 
     func target(_ ref: AccountRef) -> AccountLoginProbe.Target { reading(ref).target }
 

@@ -168,6 +168,79 @@ import Testing
         #expect(box.replies == 1)
     }
 
+    @Test func aQuitWhileAPressIsBeingDecidedWaitsForTheDecisionAndOpensNothing() async throws {
+        // The quit comes before the decision's work away from the main thread has run, or after it has run and
+        // while its answer is still on the way back.
+        for late in [false, true] {
+            let rig = try WiringRig(attach: false)
+            defer { rig.cleanUp() }
+            // These parts keep their work and their timers until the test runs them. The five seconds a quit
+            // waits at most therefore never pass here by themselves, however long other tests keep the main thread.
+            let parts = CoordParts()
+            parts[\.switchOn] = false
+            let m = rig.m
+            m.login = AccountLoginCoordinator(parts.deps)
+            let slug = "2-api"
+            let reference = try rig.reference(slug)
+
+            // Without a quit, this press ends in Terminal as soon as its decision has come back.
+            m.logIn(slug, reference: reference)
+            #expect(m.login.state == .deciding)
+            #expect(parts[\.terminals].isEmpty)
+            parts.settle()
+            #expect(m.login.state == .idle)
+            #expect(parts[\.terminals].count == 1)
+
+            // The same press again, and the app is asked to quit while that decision is on its way.
+            m.logIn(slug, reference: reference)
+            try #require(m.login.state == .deciding)
+            let asked = parts[\.trace].count
+            if late { parts.stepOff() }
+            let gate = QuitGate()
+            let box = QuitReplyBox()
+            // This is the call the app itself makes when it is asked to quit.
+            let reply = m.quitReply(gate) { box.replies += 1 }
+            #expect(reply == .terminateLater, "\(late)")
+            #expect(m.login.isQuitting)
+            #expect(m.login.state == .deciding, "\(late)")
+            // The one waiter asks the gate this question, and the answer is no while the decision is on its way.
+            #expect(!gate.mayReply(busy: m.busy), "\(late)")
+            await breathe()
+            #expect(box.replies == 0, "\(late)")
+            // Asked again meanwhile: later again, and still nobody is answered.
+            #expect(m.quitReply(gate) { box.replies += 1 } == .terminateLater, "\(late)")
+            await breathe()
+            #expect(box.replies == 0, "\(late)")
+            #expect(m.login.state == .deciding, "\(late)")
+
+            // The decision comes back, and only then is the app told that it may quit: once.
+            parts.settle()
+            #expect(m.login.state == .idle, "\(late)")
+            #expect(!m.login.isBusy)
+            await waitUntil("the reply") { box.replies > 0 }
+            await breathe()
+            #expect(box.replies == 1, "\(late)")
+            // The decision has run to its end by now, so what it would have opened or started would be here.
+            let since = Array(parts[\.trace].dropFirst(asked))
+            #expect(parts[\.terminals].count == 1, "\(late)")
+            #expect(!since.contains("terminal") && !since.contains("tool.start") && !since.contains("lock.turn"), "\(since)")
+            #expect(!since.contains("window.show") && !since.contains("refusal"), "\(since)")
+            // A decision that had taken the lock gave it back once; one that saw the quit first took nothing.
+            #expect(since.filter { $0 == "lock.take" }.count == (late ? 1 : 0), "\(since)")
+            #expect(since.filter { $0 == "lock.release" }.count == (late ? 1 : 0), "\(since)")
+            #expect(m.login.window == nil)
+            #expect(m.login.sheet == nil)
+            #expect(m.alert == nil)
+            #expect(rig.log.isEmpty)
+
+            // The five seconds pass: nobody is answered twice, and nothing is opened after all.
+            parts.advance(10)
+            await breathe()
+            #expect(box.replies == 1, "\(late)")
+            #expect(parts[\.terminals].count == 1, "\(late)")
+        }
+    }
+
     @Test func theDecisionWithoutAWaiter() {
         let gate = QuitGate()
         let box = QuitReplyBox()

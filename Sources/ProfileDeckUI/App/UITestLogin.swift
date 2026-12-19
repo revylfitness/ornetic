@@ -162,6 +162,33 @@ extension UITest {
         }
     }
 
+    /// Makes a lock whose giving back waits until the scene lets it go, so the scene can press things while a
+    /// decision still has the lock. The giving back must be asked for away from the main thread, which is where
+    /// the scene does its letting go.
+    final class LoginWaitingLock: @unchecked Sendable {   // `reached` is touched only while holding `guardian`
+        private let guardian = NSLock()
+        private var reached = false
+        private let gate = DispatchSemaphore(value: 0)
+
+        /// Whether a giving back was reached and is waiting.
+        var isWaiting: Bool { guardian.withLock { reached } }
+
+        /// Lets the giving back go on. When none is waiting, the next one does not wait.
+        func letGo() { gate.signal() }
+
+        /// This lock, with a giving back that waits here before it does its own.
+        func hold(_ inner: AccountLoginHold) -> AccountLoginHold {
+            var hold = inner
+            hold.release = {
+                self.guardian.withLock { self.reached = true }
+                self.gate.wait()
+                self.guardian.withLock { self.reached = false }
+                inner.release()
+            }
+            return hold
+        }
+    }
+
     /// The browser window of a login scene: it writes down what it was asked to show and shows nothing.
     @MainActor final class LoginFakeBrowser {
         /// Whether a window can be had at all.

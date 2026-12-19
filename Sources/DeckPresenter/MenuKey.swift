@@ -39,8 +39,10 @@ extension MenuBarModel {
 }
 
 extension MenuAction {
-    /// Whether it brings the main window forward. Fixes apply where they are, opening an account or its Log In
-    /// runs in Terminal, Settings has its own window and Quit quits; everything else happens in the main window.
+    /// Whether it brings the main window forward. Fixes apply where they are, opening an account runs in
+    /// Terminal, Settings has its own window and Quit quits. A Log In press needs no window of its own either: a
+    /// login runs in its own window or in Terminal, and a warning or a refusal brings the main window forward
+    /// when it comes. Everything else happens in the main window.
     public var needsWindow: Bool {
         if isFix { return false }
         switch self {

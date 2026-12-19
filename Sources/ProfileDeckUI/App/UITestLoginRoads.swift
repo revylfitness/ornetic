@@ -858,8 +858,62 @@ extension UITest {
 
         // With the login over, Remove Account is past that refusal and stops at the lock this scene withholds.
         mark = r.seen
-        remove(AccountLoginText.failure(.notSafe, tool: .claude, account: name), "Remove Account after the login")
+        let notSafe = AccountLoginText.failure(.notSafe, tool: .claude, account: name)
+        remove(notSafe, "Remove Account after the login")
         r.checkNothingStarted(since: mark, "Remove Account after the login")
+
+        // While a Log In press is being decided and its decision has the lock. The account is given a login, so
+        // the decision ends in a warning and gives the lock back itself. That giving back is made to wait, and
+        // the decision's work runs away from the main thread, as it does in the app.
+        let waiting = LoginWaitingLock()
+        r.standIn.set {
+            $0.evidence[slug] = LoginMade.loggedIn(.claude)
+            $0.lock = .taken(waiting.hold(tool.hold))
+            $0.offMain = { job in DispatchQueue.global().async(execute: job) }
+        }
+        mark = r.seen
+        h.press("account.\(slug).login")
+        let held = r.wait("the decision to reach giving its lock back", timeout: 5) { waiting.isWaiting }
+        h.check(login.state == .deciding, "the Log In press is \(login.state) while its decision has the lock")
+        if held {
+            // Only now is the removal's lock left to the stand-in, which has to say that a decision has it. It
+            // is asked once without any removal, and Remove Account is pressed only when that answer refuses, so
+            // a refusal that is missing moves no folder.
+            r.standIn.set { $0.removalLock = nil }
+            var refuses = false
+            switch r.standIn.removalTake() {
+            case .heldHere(.decision): refuses = true
+            case .taken(let given): given.release()
+            default: break
+            }
+            h.check(refuses, "the lock was not said to be in use for a decision while a decision had it")
+            if refuses {
+                remove(notSafe, "Remove Account while a Log In press is being decided")
+                h.check(r.seen == mark && login.state == .deciding && waiting.isWaiting,
+                        "Remove Account disturbed the decision: \(login.state), \(r.seen)")
+            }
+            r.standIn.set { $0.removalLock = .failed }
+        }
+        waiting.letGo()
+        if r.expectWarning(.claudeHasLogin, name: name, "the warning of the press Remove Account waited behind") {
+            h.press("login.sheet.button.cancel", inSheet: true)
+            r.expectNoWarning("Cancel on the warning of the press Remove Account waited behind")
+        }
+        r.checkNothingStarted(since: mark, "the press Remove Account waited behind")
+        // With the lock given back, a removal is given it again. It is only asked for here: nothing is removed.
+        r.standIn.set { $0.removalLock = nil }
+        var free = false
+        if case .taken(let given) = r.standIn.removalTake() {
+            free = true
+            given.release()
+        }
+        r.standIn.set {
+            $0.removalLock = .failed
+            $0.evidence[slug] = LoginMade.nothing
+            $0.lock = .taken(tool.hold)
+            $0.offMain = { tool.take($0) }
+        }
+        h.check(free, "the lock was not free for a removal once the decision had given it back")
         r.finish()
     }
 }

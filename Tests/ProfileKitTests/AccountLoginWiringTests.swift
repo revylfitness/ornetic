@@ -204,6 +204,9 @@ func staleCopy(_ r: AccountRef) -> AccountRef {
 
     @Test func livePartsComeWithAWindowHostOfTheirOwn() throws {
         // Only what was attached is looked at. Nothing is pressed here, because live parts ask the machine.
+        // Live parts on data that is not demo data are safe in this test for two reasons: every folder the model
+        // knows lies under a temporary folder that is deleted at the end, and the part that looks for a stored
+        // login in the Keychain is only asked by a press, and no press is made.
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("pd-wiring-" + UUID().uuidString)
         var deps = try Deps.demo(.realClone, root: root)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -568,25 +571,58 @@ func staleCopy(_ r: AccountRef) -> AccountRef {
 
     // MARK: Presses that come without a drawn control, and presses that carry a reference
 
-    @Test func aLogInIntentGoesThroughTheCoordinator() throws {
+    @Test func aLogInIntentWithoutAReferenceIsRefused() throws {
         let rig = try WiringRig(attach: false)
         defer { rig.cleanUp() }
         let parts = CoordParts()
         parts[\.switchOn] = false
         rig.m.login = AccountLoginCoordinator(parts.deps)
         let slug = "2-api"
+        // The last load made a reference for this account, so only looking it up now could let the press through.
+        #expect(rig.m.loginReference(slug) != nil)
         rig.m.perform(.logIn(slug: slug))
+        // The coordinator has answered by now: a refusal is said during the press itself.
+        #expect(parts[\.refusals] == [Self.text(.folderUnknown, rig.name(slug))])
+        #expect(rig.m.loginWiring.pressed)
+        #expect(rig.m.login.state == .idle)
+        parts.settle()
+        // The refusal is all the parts were asked for: no lock, no look at the account, no tool.
+        #expect(parts[\.trace] == ["refusal"])
+        #expect(parts[\.terminals].isEmpty)
+        #expect(parts[\.refusals].count == 1)
+        #expect(rig.m.login.window == nil)
+        #expect(rig.m.login.sheet == nil)
+        #expect(rig.log.isEmpty)
+
+        // An account nobody knows is handed over the same way, and the coordinator refuses it.
+        rig.m.perform(.logIn(slug: "nobody"))
+        parts.settle()
+        #expect(parts[\.refusals] == [Self.text(.folderUnknown, rig.name(slug)), Self.text(.folderUnknown, "nobody")])
+        #expect(parts[\.trace] == ["refusal", "refusal"])
+        #expect(parts[\.terminals].isEmpty)
+        #expect(rig.log.isEmpty)
+    }
+
+    @Test func aLogInIntentWithItsReferenceGoesThroughTheCoordinator() throws {
+        let rig = try WiringRig(attach: false)
+        defer { rig.cleanUp() }
+        let parts = CoordParts()
+        parts[\.switchOn] = false
+        rig.m.login = AccountLoginCoordinator(parts.deps)
+        let slug = "2-api"
+        let reference = try rig.reference(slug)
+        rig.m.perform(.logIn(slug: slug), carrying: reference)
         #expect(rig.m.login.state == .deciding)
         parts.settle()
         #expect(parts[\.trace].filter { $0 == "lock.take" }.count == 1)
-        #expect(parts[\.terminals] == [.login(ref: try rig.reference(slug), name: rig.name(slug), cli: parts.cliNow(.claude), agreed: .noLogin)])
+        #expect(parts[\.terminals] == [.login(ref: reference, name: rig.name(slug), cli: parts.cliNow(.claude), agreed: .noLogin)])
         #expect(parts[\.refusals].isEmpty)
         #expect(rig.log.isEmpty)
 
-        // An account nobody knows is still handed over, and the coordinator refuses it.
-        rig.m.perform(.logIn(slug: "nobody"))
+        // A reference made for another account counts as none.
+        rig.m.perform(.logIn(slug: "personal-home"), carrying: reference)
         parts.settle()
-        #expect(parts[\.refusals] == [Self.text(.folderUnknown, "nobody")])
+        #expect(parts[\.refusals] == [Self.text(.folderUnknown, rig.name("personal-home"))])
         #expect(parts[\.trace].filter { $0 == "lock.take" }.count == 1)
         #expect(parts[\.terminals].count == 1)
         #expect(rig.log.isEmpty)

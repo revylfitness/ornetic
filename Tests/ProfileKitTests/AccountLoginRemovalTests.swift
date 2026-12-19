@@ -4,6 +4,29 @@ import Testing
 @testable import DeckPresenter
 @testable import ProfileDeckUI
 
+/// A login lock whose giving back waits until it is let go, so a test can look around while the lock is still out.
+final class WaitingRelease: @unchecked Sendable {   // `waiting` is read and written only while holding `guardian`
+    private let guardian = NSLock()
+    private var waiting = false
+    private let gate = DispatchSemaphore(value: 0)
+
+    /// Whether the giving back was reached and is waiting.
+    var isWaiting: Bool { guardian.withLock { waiting } }
+
+    /// Lets the giving back go on. Asking twice does no harm.
+    func letGo() { gate.signal() }
+
+    var hold: AccountLoginHold {
+        var hold = LoginStandIn.idleHold
+        hold.release = {
+            self.guardian.withLock { self.waiting = true }
+            self.gate.wait()
+            self.guardian.withLock { self.waiting = false }
+        }
+        return hold
+    }
+}
+
 /// Remove Account and the login lock: the removal runs only while the lock is held, the lock is given back
 /// whatever the removal said, and without the lock nothing is removed and the person is told why.
 ///
@@ -229,6 +252,114 @@ import Testing
         #expect(rig.m.identity(Self.slug) != nil)
     }
 
+    // MARK: The stand-in's lock while a press has it
+
+    @Test func theStandInRemembersALockItGave() throws {
+        let standIn = LoginStandIn()
+        func free() -> Bool { if case .taken = standIn.removalTake() { true } else { false } }
+        func inUse() -> AccountLoginLock.Purpose? { if case .heldHere(let purpose) = standIn.removalTake() { purpose } else { nil } }
+        #expect(free())
+
+        guard case .taken(let first) = standIn.take() else {
+            Issue.record("the lock was not given")
+            return
+        }
+        #expect(inUse() == .decision)
+        #expect(first.turnIntoAttempt())
+        #expect(inUse() == .attempt)
+        // An answer that was told wins over what the stand-in remembers.
+        standIn.set { $0.removalLock = .anotherCopy }
+        if case .anotherCopy = standIn.removalTake() {} else { Issue.record("the answer that was told was not given") }
+        standIn.set { $0.removalLock = nil }
+        #expect(inUse() == .attempt)
+        first.release()
+        #expect(free())
+
+        // A lock that would not turn into an attempt's stays a decision's, and what it was given with is still called.
+        let parts = CoordParts()
+        var stubborn = parts.hold()
+        stubborn.turnIntoAttempt = { false }
+        standIn.set { $0.lock = .taken(stubborn) }
+        guard case .taken(let second) = standIn.take() else {
+            Issue.record("the lock was not given")
+            return
+        }
+        #expect(!second.turnIntoAttempt())
+        #expect(inUse() == .decision)
+        // A second lock out at the same time is counted by itself.
+        standIn.set { $0.lock = nil }
+        guard case .taken(let third) = standIn.take() else {
+            Issue.record("the lock was not given")
+            return
+        }
+        #expect(third.turnIntoAttempt())
+        #expect(inUse() == .attempt)
+        third.release()
+        #expect(inUse() == .decision)
+        #expect(parts[\.trace].isEmpty)
+        second.release()
+        #expect(parts[\.trace] == ["lock.release"])
+        #expect(free())
+
+        // A press that was not given the lock leaves nothing out.
+        standIn.set { $0.lock = .failed }
+        if case .failed = standIn.take() {} else { Issue.record("the answer that was told was not given") }
+        #expect(free())
+    }
+
+    @Test func aDecisionThatHasTheLockKeepsARemovalOut() async throws {
+        let rig = try WiringRig(.codex)
+        defer { rig.cleanUp() }
+        let i = try Self.target(rig.m)
+        let reference = try rig.reference(Self.slug)
+        // The decision's work runs on another thread and stops where it gives the lock back. Work that is only
+        // kept has not asked for the lock yet, so this is the one way to have the lock out during a decision.
+        let waiting = WaitingRelease()
+        defer { waiting.letGo() }
+        rig.standIn.set {
+            $0.evidence[Self.slug] = CoordParts.nothing
+            $0.switchOn = false
+            $0.lock = .taken(waiting.hold)
+            $0.offMain = { job in DispatchQueue.global().async(execute: job) }
+        }
+        rig.m.logIn(Self.slug, reference: reference)
+        #expect(rig.m.login.state == .deciding)
+        await waitUntil("the decision to reach giving the lock back") { waiting.isWaiting }
+        try #require(waiting.isWaiting)
+        try #require(rig.m.login.state == .deciding)
+
+        let ran = WiringCount()
+        let said = await rig.m.underRemovalLock(i) {
+            ran.n += 1
+            return nil
+        }
+        #expect(said == Self.text(.notSafe, Copy.name(i)))
+        #expect(ran.n == 0)
+        #expect(await rig.m.removeAccount(Self.slug, deleteLogin: false) == Self.text(.notSafe, Copy.name(i)))
+        #expect(rig.m.identity(Self.slug) != nil)
+        #expect(FileManager.default.fileExists(atPath: i.dir.path))
+        #expect(!rig.m.busy)
+        // The decision is still where it was, and nothing came of the press yet.
+        #expect(waiting.isWaiting)
+        #expect(rig.m.login.state == .deciding)
+        #expect(rig.log.isEmpty)
+
+        // Once the decision has given the lock back and returned, a removal is let in again. It then stops where
+        // a default account is refused.
+        waiting.letGo()
+        await waitUntil("the decision to return") { rig.m.login.state == .idle }
+        #expect(rig.log == ["login \(Self.slug)"])
+        let after = await rig.m.underRemovalLock(i) {
+            ran.n += 1
+            return nil
+        }
+        #expect(after == nil)
+        #expect(ran.n == 1)
+        #expect(await rig.m.removeAccount(Self.slug, deleteLogin: false) == Self.refusedDefault)
+        #expect(rig.m.identity(Self.slug) != nil)
+        #expect(FileManager.default.fileExists(atPath: i.dir.path))
+    }
+
     // MARK: The real lock, in a temporary folder
 
     @Test func theRealLockIsHeldOnceAndGivenBack() throws {
@@ -265,6 +396,9 @@ import Testing
             try #require(env.appSupport.standardizedFileURL.path.hasPrefix(env.home.standardizedFileURL.path + "/"))
             let i = try Self.target(m)
             // Nothing is pressed here: only the lock is asked, and it lives in the temporary folder.
+            // That is what makes live parts on data that is not demo data safe in this test: the app's own
+            // folder was just shown to lie under the temporary home, and the part that looks for a stored login
+            // in the Keychain is only asked by a press, and no press is made.
             try #require(m.attachLogin(asked) == (asked == .live ? .live : .refusing))
             let ask = AppModel.realRemovalLock(env)
             let seen = WiringCount()
