@@ -70,7 +70,9 @@ struct SidebarView: View {
             Monogram(name: a.name, size: 20, dim: a.primary == .logIn)
         }
         .contextMenu {
-            Button(a.primary == .logIn ? "Log In" : "Open \(Presenter.appName(a.tool))") { model.perform(primaryIntent(a)) }
+            Button(a.primary == .logIn ? "Log In" : "Open \(Presenter.appName(a.tool))") { [reference = model.loginReference(a.id)] in
+                model.perform(primaryIntent(a), carrying: reference)
+            }
             if let i = model.identity(a.id) { Button("Show in Finder") { model.reveal(i.dir) } }
         }
     }

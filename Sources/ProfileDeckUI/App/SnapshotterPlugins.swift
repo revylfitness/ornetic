@@ -49,7 +49,7 @@ extension Snapshotter {
                 try history()
             case .inSync:
                 try window("account-work", height: 920) { model.go(.item(.account("work"))) }
-                try settle("the new account", model) { try? await model.createAccount(name: "Client") }
+                try settle("the new account", model) { _ = try? await model.createAccount(name: "Client") }
                 guard let slug = model.pluginNoticeSlug else { throw PDError.refused("no plugin notice after Add Account") }
                 try window("account-notice", height: 760) { model.go(.item(.account(slug))) }
             case .halted:

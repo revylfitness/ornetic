@@ -44,8 +44,10 @@ import Testing
     // MARK: Rules
 
     @Test func quittingWaitsWhileBusy() {
-        #expect(QuitRule.reply(busy: true) == .terminateLater)
-        #expect(QuitRule.reply(busy: false) == .terminateNow)
+        #expect(QuitRule.reply(busy: true, loginBusy: false) == .terminateLater)
+        #expect(QuitRule.reply(busy: false, loginBusy: true) == .terminateLater)
+        #expect(QuitRule.reply(busy: true, loginBusy: true) == .terminateLater)
+        #expect(QuitRule.reply(busy: false, loginBusy: false) == .terminateNow)
     }
 
     @Test func dockIcon() {

@@ -20,6 +20,10 @@ public struct DeckApp: App {
         // switch is off, the gate stays open.)
         if available { deps.probes = AppWindows.shared.sessionGate.wrap(deps.probes) }
         let m = AppModel(deps: deps, actions: actions)
+        // Demo data gets the stand-in login parts, real data the real ones. A Debug build that meant to show the
+        // demo and ended up on real data refuses every login.
+        m.attachLogin(LoginPartsRule.parts(isDemo: deps.isDemo, debugBuild: MenuBarGate.debugBuild, environment: environment),
+                      host: AccountLoginWindowHost())
         m.keepsKnownAccounts = true
         m.windowInFront = { AppWindows.shared.windowInFront }
         m.menuBarAvailable = available
@@ -108,14 +112,17 @@ struct AccountsMenu: View {
 
     var body: some View {
         let selected = model.selection?.slug.flatMap { s in model.accounts.first { $0.id == s } }
+        // Each item takes along the login reference its account has while the menu is drawn.
+        let selectedReference = selected.flatMap { model.loginReference($0.id) }
         Button(selected?.primary == .logIn ? "Log In to Selected Account" : "Open Selected Account") {
-            if let selected { model.perform(primaryIntent(selected)) }
+            if let selected { model.perform(primaryIntent(selected), carrying: selectedReference) }
         }
         .keyboardShortcut("o", modifiers: .command)
         .disabled(selected == nil)
         Divider()
         ForEach(Array(model.accounts.enumerated()), id: \.element.id) { n, row in
-            let b = Button(row.primary == .open ? "Open \(row.name)" : "Log In to \(row.name)") { model.perform(primaryIntent(row)) }
+            let reference = model.loginReference(row.id)
+            let b = Button(row.primary == .open ? "Open \(row.name)" : "Log In to \(row.name)") { model.perform(primaryIntent(row), carrying: reference) }
             if n < 9 { b.keyboardShortcut(KeyEquivalent(Character("\(n + 1)")), modifiers: .command) } else { b }
         }
     }
@@ -136,6 +143,8 @@ final class DeckDelegate: NSObject, NSApplicationDelegate {
     private var showObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
     private var launchedAtLogin = false
+    /// Answers a quit once, however often it is asked while a change or a login is still ending.
+    private lazy var quitGate = QuitGate()
 
     /// A second copy posts this to hand over to the first.
     private static var showNotice: Notification.Name? {
@@ -185,9 +194,10 @@ final class DeckDelegate: NSObject, NSApplicationDelegate {
             windows.update()
             if Self.menuBarOn && !noWindow { windows.showMain() }
         }
-        // Plugin sync's timers stop while the Mac sleeps, so it looks again on wake.
+        // Plugin sync's timers stop while the Mac sleeps, so it looks again on wake. A login that was waiting is
+        // told too.
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { DeckDelegate.model?.pluginAutoWake() }
+            MainActor.assumeIsolated { DeckDelegate.model?.macWoke() }
         }
         model.loginAtLaunch(login: login)
         Task { await model.start(deferCodex: Self.menuBarOn && noWindow) }
@@ -215,17 +225,11 @@ final class DeckDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// ⌘Q and "Quit Ornetic" quit for real, after any change being written has finished.
+    /// ⌘Q and "Quit Ornetic" quit for real, after any change being written has finished and any login has ended.
+    /// Closing the last window without the menu bar icon comes through here too. The login is told at once.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model = Self.model else { return .terminateNow }
-        let reply = QuitRule.reply(busy: model.busy)
-        if reply == .terminateLater {
-            Task { @MainActor in
-                while model.busy { try? await Task.sleep(for: .milliseconds(100)) }
-                NSApp.reply(toApplicationShouldTerminate: true)
-            }
-        }
-        return reply
+        return model.quitReply(quitGate) { NSApp.reply(toApplicationShouldTerminate: true) }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !AppWindows.shared.menuBarOn }
@@ -238,11 +242,17 @@ final class DeckDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
-        guard let model = Self.model else { return nil }
+        Self.model.map(Self.dockMenu)
+    }
+
+    /// The Dock menu: one item for each account, which opens it or logs it in.
+    static func dockMenu(_ model: AppModel) -> NSMenu {
         let menu = NSMenu()
         for row in model.accounts {
+            // The item takes along the login reference the account has while the menu is built.
+            let reference = model.loginReference(row.id)
             let item = ClosureMenuItem(title: row.primary == .open ? "Open \(row.name)" : "Log In to \(row.name)") {
-                model.perform(row.primary == .open ? .openAccount(slug: row.id) : .logIn(slug: row.id))
+                model.perform(row.primary == .open ? .openAccount(slug: row.id) : .logIn(slug: row.id), carrying: reference)
             }
             menu.addItem(item)
         }

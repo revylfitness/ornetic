@@ -79,7 +79,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         built = m
         builtGatewayKey = gwKey
         menu.removeAllItems()
-        var items = MenuBuilder.items(m, target: self, action: #selector(fire(_:)))
+        let model = model
+        var items = MenuBuilder.items(m, target: self, action: #selector(fire(_:)), reference: { model.loginReference($0) })
         if let gw = gatewayState, gw.configured {
             let gwItems = MenuBuilder.gatewayItems(gw, busy: gatewayBusy, fetchingQuotas: gatewayFetchingQuotas, target: self, action: #selector(fireGateway(_:)))
             if !gwItems.isEmpty {
@@ -179,7 +180,16 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             Task { await model.menuFix(key) }
             return
         }
+        if Self.logIn(action, from: sender, model: model) { return }
         Self.run(action, model: model, windows: windows)
+    }
+
+    /// A Log In from the menu goes with the reference its item was made with, not with one looked up now. False
+    /// when the action is something else, and then nothing was done.
+    static func logIn(_ action: MenuAction, from sender: NSMenuItem, model: AppModel) -> Bool {
+        guard case .perform(.logIn(let slug)) = action else { return false }
+        model.logIn(slug, reference: (sender as? KeyedMenuItem)?.reference)
+        return true
     }
 
     static func run(_ action: MenuAction, model: AppModel, windows: AppWindows) {

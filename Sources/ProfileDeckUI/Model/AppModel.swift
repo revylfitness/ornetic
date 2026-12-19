@@ -200,6 +200,12 @@ public final class AppModel {
     /// A new account whose settings list plugins: its page says how to get them.
     public internal(set) var pluginNoticeSlug: String?
 
+    /// Every login goes through this. Until parts are attached to it, it refuses each press.
+    public internal(set) var login = AccountLoginCoordinator(.refusing)
+    /// Each account's reference as the last load made it. A Log In control is drawn with one and hands it back.
+    public internal(set) var loginReferences: [String: AccountRef] = [:]
+    @ObservationIgnored var loginWiring = LoginWiring()
+
     /// Open at login. Nil in tests, the demo, the Debug build and anything not run from a `.app` (`LoginGate`).
     @ObservationIgnored public var loginItem: LoginItem?
     /// Open at login as macOS last reported it, and why the switch couldn't change it.
@@ -229,7 +235,11 @@ public final class AppModel {
     /// The result line was on screen in the open menu, so it goes when the menu closes.
     @ObservationIgnored var menuResultSeen = false
 
-    public init(deps: Deps, actions: SystemActions) { self.deps = deps; self.actions = actions }
+    public init(deps: Deps, actions: SystemActions) {
+        self.deps = deps
+        self.actions = actions
+        login = AccountLoginCoordinator(refusingLoginParts())
+    }
 
     // MARK: Derived (presenter output only)
 
@@ -295,9 +305,14 @@ public final class AppModel {
         // The watcher's snapshot comes first, so a change made while this reads is still seen afterwards.
         await watcher?.rebase()
         let d = deps, load = loader
-        let fresh = await Task.detached { load(d) }.value
+        // The accounts' login references are made by the same read, so they describe the same moment.
+        let (fresh, references) = await Task.detached { () -> (DeckInput, [String: AccountRef]) in
+            let fresh = load(d)
+            return (fresh, AppModel.captureLoginReferences(fresh, d.env))
+        }.value
         // Claude Code rewrites `.claude.json` all day, mostly without changing anything shown: no redraw then.
         if input.map({ !$0.sameContent(as: fresh) }) ?? true { input = fresh }
+        storeLoginReferences(references)
         loads += 1
         fixSelection()
         dropStaleMenuUndo()
@@ -318,7 +333,9 @@ public final class AppModel {
 
     /// Synchronous load for snapshots and tests.
     public func loadNow() {
-        input = DeckInput.load(env: deps.env, runner: deps.runner, store: deps.store, probes: deps.probes)
+        let fresh = DeckInput.load(env: deps.env, runner: deps.runner, store: deps.store, probes: deps.probes)
+        input = fresh
+        storeLoginReferences(Self.captureLoginReferences(fresh, deps.env))
         fixSelection()
         afterLoad()
     }
@@ -445,8 +462,8 @@ public final class AppModel {
         case .accountDetails(let slug): selection = .account(slug)
         case .openAccount(let slug): open(slug, folder: nil)
         case .logIn(let slug):
-            guard let i = identity(slug) else { return }
-            do { try actions.logIn(i, env: env, terminal: input?.settings.terminalApp ?? "Terminal") } catch { show(error) }
+            // No control carried a reference here, so the press goes by the one the last load made.
+            logIn(slug, reference: loginReference(slug))
         case .undo(let id): Task { await undo(id) }
         case .codexSkills(let slug): Task { await addNewCodexSkills(slug) }
         case .antigravitySkills(let slug): Task { await addNewAntigravitySkills(slug) }
@@ -702,8 +719,10 @@ public final class AppModel {
 
     /// Creates `~/.claude_<name>` (or `~/.codex_<name>`); the new account gets every server. Throws a plain-words
     /// error for the sheet. With the shared setup, a Codex account also gets the shared instructions (its AGENTS.md)
-    /// and a link to each shared skill.
-    public func createAccount(name: String, useShared: Bool = true, tool: Identity.Tool = .claude) async throws {
+    /// and a link to each shared skill. The answer is the new account's login reference, as the load after the change
+    /// made it, and whether the change was applied. When it was not applied there is no reference.
+    @discardableResult
+    public func createAccount(name: String, useShared: Bool = true, tool: Identity.Tool = .claude) async throws -> (reference: AccountRef?, applied: Bool) {
         creatingAccount = true
         defer { creatingAccount = false }
         guard !accounts.contains(where: { $0.name.localizedCaseInsensitiveCompare(name.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame }) else { throw PDError.precondition("An account already uses this name.") }
@@ -722,10 +741,11 @@ public final class AppModel {
             i = try ProfileManager.create(name: name, env: env, registry: &reg, catalog: &cat, linkItems: useShared ? cfg.enabledItems : [], linkSource: cfg.source)
         }
         if !useShared { cat.profiles[i.slug] = nil }
-        await change("New account \(i.displayName)", catalog: before == nil && cat.servers.isEmpty ? nil : cat, extra: extra, before: before)
+        let applied = await change("New account \(i.displayName)", catalog: before == nil && cat.servers.isEmpty ? nil : cat, extra: extra, before: before)
         if !useShared { rememberKeptSeparate(i.slug, true) }
         selection = .account(i.slug)
         if tool == .claude, input?.plugins.listsPlugins(i.slug) == true { pluginNoticeSlug = i.slug }
+        return (applied ? loginReference(i.slug) : nil, applied)
     }
 
     /// A new Codex account's shared setup: its AGENTS.md linked to the shared CLAUDE.md (when there is one), and a
@@ -869,7 +889,16 @@ public final class AppModel {
         return Deck.accounts(for: id, catalog: c, slugs: input.keptInStep)
     }
 
+    /// Removes an account while holding the login lock. The answer is why it was not removed, or nil.
     public func removeAccount(_ slug: String, deleteLogin: Bool) async -> String? {
+        guard let input, let i = identity(slug) else { return nil }
+        guard !LinkInspector.isSource(folder: i.dir, source: input.shared.folder) else { return "This account holds the shared files and cannot be removed." }
+        guard !busy else { return "Another change is still running." }
+        return await underRemovalLock(i) { await self.removeNow(slug, deleteLogin: deleteLogin) }
+    }
+
+    /// The removal itself. It looks the account up again, because other work ran while the lock was asked for.
+    private func removeNow(_ slug: String, deleteLogin: Bool) async -> String? {
         guard let input, let i = identity(slug) else { return nil }
         guard !LinkInspector.isSource(folder: i.dir, source: input.shared.folder) else { return "This account holds the shared files and cannot be removed." }
         guard !busy else { return "Another change is still running." }

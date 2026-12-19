@@ -4,9 +4,11 @@ import DeckPresenter
 import GatewayControl
 import GatewayCore
 
-/// A menu item that carries only its key. What it does is looked up when it's clicked.
+/// A menu item that carries only its key. What it does is looked up when it's clicked. An account that isn't
+/// logged in also carries the login reference it had when the item was made, so a click can't reach another folder.
 final class KeyedMenuItem: NSMenuItem {
     var key: MenuKey?
+    var reference: AccountRef?
 }
 
 enum MenuGatewayAction: Hashable {
@@ -22,8 +24,10 @@ final class GatewayMenuItem: NSMenuItem {
 /// Draws the menu bar's menu from a `MenuBarModel`. Pure layout: no state, nothing run.
 @MainActor
 enum MenuBuilder {
-    /// The menu's items, top to bottom. `target` and `action` receive every click.
-    static func items(_ m: MenuBarModel, target: AnyObject?, action: Selector?) -> [NSMenuItem] {
+    /// The menu's items, top to bottom. `target` and `action` receive every click. `reference` is asked once for
+    /// each account that isn't logged in, while its item is made.
+    static func items(_ m: MenuBarModel, target: AnyObject?, action: Selector?,
+                      reference: (String) -> AccountRef? = { _ in nil }) -> [NSMenuItem] {
         var out: [NSMenuItem] = []
         func add(_ title: String, key: MenuKey?, subtitle: String? = nil, enabled: Bool = true, image: NSImage? = nil,
                  indent: Int = 0, tip: String? = nil, keyEquivalent: String = "") {
@@ -61,6 +65,7 @@ enum MenuBuilder {
         func rows(_ rows: [MenuRow]) {
             for r in rows {
                 add(r.name, key: .row(r.id), subtitle: r.subtitle, image: monogram(r.name, dim: r.loggedOut), tip: r.tooltip)
+                if r.loggedOut { (out.last as? KeyedMenuItem)?.reference = reference(r.id) }
             }
         }
         if !m.claudeRows.isEmpty || (m.codexRows.isEmpty && m.antigravityRows.isEmpty) {

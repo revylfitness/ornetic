@@ -67,7 +67,8 @@ struct StatusRow: View {
             Spacer(minLength: 8)
             if model.busy, model.flipping.isEmpty { ProgressView().controlSize(.small) }
             if let b = status.button, let intent = status.intent {
-                Button(b) { model.perform(intent) }
+                // Should the one button ever be a Log In, it takes along the reference the account has while it is drawn.
+                Button(b) { [reference = model.loginReference(for: intent)] in model.perform(intent, carrying: reference) }
                     .buttonStyle(.borderedProminent)
                     .disabled(model.busy)
                     .accessibilityIdentifier("status.action")

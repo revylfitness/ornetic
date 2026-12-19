@@ -124,6 +124,8 @@ public enum UITest {
             // Here adding a server to these accounts keeps failing, to see what a switch does about it.
             if s == .failedChange { deps.runner = FailingClaude(home: deps.env.home, failDirs: ["work", "personal"]) }
             model = AppModel(deps: deps, actions: actions)
+            // A login here is made of the stand-in parts: nothing is started and nothing outside the demo is read.
+            model.attachLogin(.standIn)
             model.undoManager = undo
             model.loadNow()
             let size = NSSize(width: WindowSetup.windowWidth, height: 640)

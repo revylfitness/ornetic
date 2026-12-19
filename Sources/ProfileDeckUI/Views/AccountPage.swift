@@ -18,7 +18,7 @@ struct AccountPage: View {
         if let i = identity, let input = model.input {
             Form {
                 Section { header(i) }
-                if model.pluginNoticeSlug == slug { pluginNotice }
+                if model.shownPluginNoticeSlug == slug { pluginNotice }
                 if i.isCodex, let member = input.codexPlugins.members.first(where: { $0.slugs.contains(slug) }) {
                     Section("Plugins") {
                         ForEach(member.rows) { row in LabeledContent(row.codexID) { Text(verbatim: row.detail) } }
@@ -57,7 +57,10 @@ struct AccountPage: View {
                     LabeledContent("Login") {
                         HStack {
                             Text(Copy.login(status)).foregroundStyle(.secondary).accessibilityIdentifier("account.login.text")
-                            Button(status?.kind == .notLoggedIn ? "Log In" : "Log In Again") { model.perform(.logIn(slug: slug)) }
+                            // The button takes along the login reference the account has while it is drawn.
+                            Button(status?.kind == .notLoggedIn ? "Log In" : "Log In Again") { [reference = model.loginReference(slug)] in
+                                model.logIn(slug, reference: reference)
+                            }
                                 .accessibilityIdentifier("account.sheet.login")
                         }
                     }
@@ -102,7 +105,7 @@ struct AccountPage: View {
             }
             Spacer()
             if row?.primary == .logIn {
-                Button("Log In") { model.perform(.logIn(slug: slug)) }
+                Button("Log In") { [reference = model.loginReference(slug)] in model.logIn(slug, reference: reference) }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("account.\(slug).login")
             } else {
