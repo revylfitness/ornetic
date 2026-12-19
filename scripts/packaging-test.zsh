@@ -4,15 +4,21 @@
 # folder.
 #
 #   zsh scripts/packaging-test.zsh "build/Ornetic Debug.app"
+#   zsh scripts/packaging-test.zsh build/Ornetic.app release
+#
+# The second word names the build the app was made from, "debug" or "release". Left out, it is "debug" for an
+# app whose signed name ends in ".debug" and "release" for any other.
 #
 # It is not a step of scripts/test.sh, because it needs a signed app from scripts/bundle.sh. It opens no window
 # and reads no data: the app's program is only asked where its helper is, which it answers before anything of
 # the app starts. Prints one line per check, and exits 1 when any check failed or could not be made.
 set -u
-cd "${0:A:h}/.." || exit 1
-
-if (( $# != 1 )) || [[ -z "$1" ]]; then print -u2 'usage: zsh scripts/packaging-test.zsh <app>'; exit 1; fi
+if (( $# < 1 || $# > 2 )) || [[ -z "$1" ]] || { (( $# == 2 )) && [[ "$2" != debug && "$2" != release ]]; }; then
+  print -u2 'usage: zsh scripts/packaging-test.zsh <app> [debug|release]'; exit 1
+fi
 app=${1:a}
+config=${2:-}
+cd "${0:A:h}/.." || exit 1
 program="$app/Contents/MacOS/ProfileDeck"
 helper="$app/Contents/Library/Helpers/OrneticLinkRelay"
 failed=()
@@ -74,16 +80,23 @@ else
   bad "the app's program could not be asked"
 fi
 
-# 5. The same program in the build folder finds none, so the answer above came from where the app sits.
-loose=()
-for f in .build/debug/ProfileDeck .build/release/ProfileDeck; do [[ -f "$f" && -x "$f" ]] && loose+=("$f"); done
-if (( ${#loose} == 0 )); then bad "no program in the build folder to compare with"; fi
-for f in "${loose[@]}"; do
-  out=$("${f:a}" uitest link-helper 2>&1); rc=$?
-  if (( rc != 1 )) || [[ -n "$out" ]]; then bad "$f ended with $rc and said: $out"
-  else good "$f finds no helper"
+# 5. The program in the build folder that the app was made from finds none, so the answer above came from
+# where the app sits.
+if [[ -z "$config" ]]; then
+  if [[ -z "$app_id" ]]; then config=''
+  elif [[ "$app_id" == *.debug ]]; then config=debug
+  else config=release
   fi
-done
+fi
+loose=".build/$config/ProfileDeck"
+if [[ -z "$config" ]]; then bad "the build the app was made from is not known"
+elif [[ ! -f "$loose" || ! -x "$loose" ]]; then bad "$loose is not there to compare with"
+else
+  out=$("${loose:a}" uitest link-helper 2>&1); rc=$?
+  if (( rc != 1 )) || [[ -n "$out" ]]; then bad "$loose ended with $rc and said: $out"
+  else good "$loose finds no helper"
+  fi
+fi
 
 if (( ${#failed} )); then print -r -- "Packaging checks FAILED: ${#failed}"; exit 1; fi
 print -r -- "Packaging checks passed."
