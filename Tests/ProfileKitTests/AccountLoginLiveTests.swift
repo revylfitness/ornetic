@@ -159,11 +159,15 @@ import Testing
         }
     }
 
-    /// Lets the main thread go on with other work until the condition holds. False when it never did.
+    /// Lets the main thread go on with other work until the condition holds. False when it never did. The limit is
+    /// counted in the looks this wait itself got, one every hundredth of a second, and not read off the clock:
+    /// while other tests keep the main thread, nothing waited for here can happen either, and a clock would run
+    /// out before the thing waited for had its first chance.
     @MainActor static func wait(_ limit: TimeInterval = 10, _ done: @MainActor () -> Bool) async -> Bool {
-        let end = Date().addingTimeInterval(limit)
+        var looksLeft = Int((limit * 100).rounded(.up))
         while !done() {
-            if Date() >= end { return false }
+            if looksLeft <= 0 { return false }
+            looksLeft -= 1
             try? await Task.sleep(for: .milliseconds(10))
         }
         return true

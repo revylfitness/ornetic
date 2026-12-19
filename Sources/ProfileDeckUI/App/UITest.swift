@@ -59,13 +59,15 @@ public enum UITest {
         app.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
         let scenarios = args.isEmpty ? DemoScenario.allCases : args.compactMap(DemoScenario.init(rawValue:))
         let pluginScenes = args.isEmpty ? PluginDemoScene.allCases : args.compactMap(PluginDemoScene.init(rawValue:))
+        let loginScenes = args.isEmpty ? LoginScene.allCases : args.compactMap(LoginScene.init(rawValue:))
         for s in scenarios { runScenario(s) }
         for p in pluginScenes { runPluginScene(p) }
+        for l in loginScenes { runLoginScene(l) }
         checkMenuFixes(scenarios)
         precondition(!app.isActive, "the test must never activate the app")
         if MenuBarController.statusItemsCreated == 0 { passes += 1 } else { failures.append("a menu bar icon was made during the test") }
         for f in failures { print("FAIL \(f)") }
-        print(failures.isEmpty ? "PASS \(passes) checks in \(scenarios.count + pluginScenes.count) scenarios" : "FAIL \(failures.count) of \(passes + failures.count) checks")
+        print(failures.isEmpty ? "PASS \(passes) checks in \(scenarios.count + pluginScenes.count + loginScenes.count) scenarios" : "FAIL \(failures.count) of \(passes + failures.count) checks")
         return failures.isEmpty ? 0 : 1
     }
 
@@ -81,6 +83,8 @@ public enum UITest {
         let s: DemoScenario
         /// The plugin scene added on top of the demo home, if any.
         let plugins: PluginDemoScene?
+        /// The login scene this harness was made for, if any: its name is what a failure is reported under.
+        let loginScene: String?
         let model: AppModel
         let window: NSWindow
         let actions: RecordedActions
@@ -115,9 +119,13 @@ public enum UITest {
             return out.filter { !$0.isEmpty }
         }
 
-        init(_ s: DemoScenario, plugins: PluginDemoScene? = nil) throws {
+        /// A login scene hands in the stand-in it has prepared and a host that keeps the login window off screen;
+        /// every other scene gets a stand-in of its own and no login window.
+        init(_ s: DemoScenario, plugins: PluginDemoScene? = nil, loginScene: String? = nil,
+             standIn: LoginStandIn = LoginStandIn(), loginHost: AccountLoginWindowHost? = nil) throws {
             self.s = s
             self.plugins = plugins
+            self.loginScene = loginScene
             root = FileManager.default.temporaryDirectory.appendingPathComponent("pd-uitest-\(s.rawValue)-\(UUID().uuidString.prefix(6))")
             actions = RecordedActions(chosenFolder: root.appendingPathComponent("picked"))
             var deps = try Deps.demo(s, root: root, plugins: plugins)
@@ -125,7 +133,7 @@ public enum UITest {
             if s == .failedChange { deps.runner = FailingClaude(home: deps.env.home, failDirs: ["work", "personal"]) }
             model = AppModel(deps: deps, actions: actions)
             // A login here is made of the stand-in parts: nothing is started and nothing outside the demo is read.
-            model.attachLogin(.standIn)
+            model.attachLogin(.standIn, standIn: standIn, host: loginHost)
             model.undoManager = undo
             model.loadNow()
             let size = NSSize(width: WindowSetup.windowWidth, height: 640)
@@ -207,7 +215,7 @@ public enum UITest {
             return all.filter { area($0) > 0 && $0.isEnabled }.max { area($0) < area($1) }
         }
 
-        var label: String { plugins.map { "\(s.rawValue)+\($0.rawValue)" } ?? s.rawValue }
+        var label: String { loginScene ?? plugins.map { "\(s.rawValue)+\($0.rawValue)" } ?? s.rawValue }
         func fail(_ m: String) { UITest.failures.append("[\(label)] \(m)") }
         func check(_ c: Bool, _ m: @autoclosure () -> String) { if c { UITest.passes += 1 } else { fail(m()) } }
 

@@ -36,6 +36,9 @@ public final class LoginStandIn: @unchecked Sendable {   // every stored value i
         public var openRelay: AccountLoginRelay.Opener?
         /// Opens the browser window. Nil opens none.
         public var openBrowser: (@MainActor (URL, @escaping @MainActor () -> Void) -> AccountLoginBrowser?)?
+        /// Takes the work that would wait elsewhere, to run it when it chooses. Nil runs each piece at once, where
+        /// it is asked for.
+        public var offMain: (@Sendable (@escaping @Sendable () -> Void) -> Void)?
 
         public init() {}
     }
@@ -95,15 +98,18 @@ public final class LoginStandIn: @unchecked Sendable {   // every stored value i
     }
 
     /// The coordinator's parts. Work that would wait elsewhere runs at once, where it is asked for, so a press has
-    /// been dealt with by the time it returns. The four things only the app can do are handed in, and so is the
-    /// saved setting of the switch, which is asked for each time the answers leave the switch open.
+    /// been dealt with by the time it returns; only answers that name someone to take that work change this. The
+    /// four things only the app can do are handed in, and so is the saved setting of the switch, which is asked
+    /// for each time the answers leave the switch open.
     func parts(savedSwitch: @escaping @MainActor () -> Bool,
                showWindow: @escaping @MainActor (String, @escaping @MainActor () -> Void) -> Void,
                closeWindow: @escaping @MainActor () -> Void,
                openTerminal: @escaping @MainActor (AccountLoginTerminal) -> Void,
                showRefusal: @escaping @MainActor (String) -> Void) -> AccountLoginDeps {
         var parts = AccountLoginDeps.refusing
-        parts.offMain = { job in job() }
+        parts.offMain = { job in
+            if let keep = self.answers.offMain { keep(job) } else { job() }
+        }
         parts.onMain = { job in
             if Thread.isMainThread {
                 MainActor.assumeIsolated { job() }
