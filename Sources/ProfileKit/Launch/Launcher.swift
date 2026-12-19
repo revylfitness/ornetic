@@ -247,6 +247,15 @@ public enum Launcher {
     /// cut it short on its way to a program.
     static func startsAtTheRoot(_ path: String) -> Bool { path.hasPrefix("/") && !path.utf8.contains(0) }
 
+    /// An account's name as it may stand in a terminal's window title: the same name without its control
+    /// characters, which are the first thirty-two characters, DEL and the thirty-two after DEL. A terminal
+    /// takes those as commands, and one of them ends the title early. A name that has none comes back as it is.
+    static func titleName(_ name: String) -> String {
+        var kept = String.UnicodeScalarView()
+        for scalar in name.unicodeScalars where scalar.properties.generalCategory != .control { kept.append(scalar) }
+        return String(kept)
+    }
+
     /// The script a Terminal login runs, or nil when one cannot be written safely.
     ///
     /// It is not the general script. It never asks for the account's saved environment, so nothing can replace
@@ -277,6 +286,10 @@ public enum Launcher {
               URL(fileURLWithPath: appProgram).lastPathComponent != "pdctl",
               !launch.argument.isEmpty, !launch.argument.utf8.contains(0), !launch.name.utf8.contains(0)
         else { return nil }
+        // The name goes into the window title and nowhere else. From here on it is the name without its control
+        // characters, so that a name cannot hand the terminal commands of its own by way of the title.
+        var launch = launch
+        launch.name = titleName(launch.name)
 
         var s = ShellText()
         s.fixed("#!/bin/zsh -l\n")
@@ -313,9 +326,24 @@ public enum Launcher {
     /// Writes a login's one-shot `.command` file and opens it with the chosen terminal.
     @discardableResult
     public static func openLogin(_ launch: LoginLaunch, env: PDEnvironment, terminalApp: String = "Terminal", appProgram: String = Launcher.appProgram) throws -> URL {
+        try openLogin(launch, env: env, terminalApp: terminalApp, appProgram: appProgram) { program, arguments in
+            try Subprocess.run(program, arguments, environment: ProcessInfo.processInfo.environment, timeout: 15)
+        }
+    }
+
+    /// The same, with whatever runs the opening program handed in, so that a test can answer in its place and
+    /// nothing is opened. A file the terminal was never given is of no use, and it names the account's folder,
+    /// so it is deleted before the error goes on: a plain delete of the app's own temporary file.
+    static func openLogin(_ launch: LoginLaunch, env: PDEnvironment, terminalApp: String, appProgram: String,
+                          opener: (_ program: String, _ arguments: [String]) throws -> ProcessResult) throws -> URL {
         let file = try writeLoginCommandFile(launch, env: env, appProgram: appProgram)
-        let r = try Subprocess.run("/usr/bin/open", ["-a", terminalApp, file.path], environment: ProcessInfo.processInfo.environment, timeout: 15)
-        guard r.ok else { throw PDError.cliFailed(command: "open -a " + terminalApp, status: r.status, stderr: r.stderr) }
+        do {
+            let r = try opener("/usr/bin/open", ["-a", terminalApp, file.path])
+            guard r.ok else { throw PDError.cliFailed(command: "open -a " + terminalApp, status: r.status, stderr: r.stderr) }
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            throw error
+        }
         return file
     }
 }

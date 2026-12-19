@@ -6,6 +6,21 @@ import Testing
 @testable import DeckPresenter
 @testable import ProfileDeckUI
 
+/// A window that says so when it is told to close, before it closes.
+private final class SayingWindow: NSWindow {
+    var whenClosing: (@MainActor () -> Void)?
+
+    override func close() {
+        whenClosing?()
+        super.close()
+    }
+}
+
+/// Holds a host for the closures that are handed to that host when it is made.
+@MainActor private final class LoginHostBox {
+    var host: AccountLoginWindowHost?
+}
+
 /// The login window: the host that puts it up and takes it away, what the window shows for each state of a
 /// login, and what each of its buttons asks the coordinator to do.
 ///
@@ -160,6 +175,56 @@ import Testing
         #expect(host.window == nil)
     }
 
+    @Test func aNewWindowIsInItsPlaceBeforeTheOldOneGoes() throws {
+        let log = WiringCount()
+        let first = WiringCount()
+        let second = WiringCount()
+        let box = LoginHostBox()
+        /// The title of the window the host says is up, at the moment of asking.
+        func up() -> String { box.host?.window?.title ?? "none" }
+        let host = AccountLoginWindowHost(
+            makeWindow: {
+                log.n += 1
+                let number = log.n
+                log.notes.append("make \(number), up: \(up())")
+                let made = SayingWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+                                        styleMask: [.titled, .closable], backing: .buffered, defer: true)
+                made.whenClosing = { log.notes.append("close \(number), up: \(up())") }
+                return made
+            },
+            place: { log.notes.append("place \($0.title), up: \(up())") })
+        box.host = host
+        host.content = {
+            log.notes.append("inside, up: \(up())")
+            return nil
+        }
+
+        host.show(title: "First") { first.n += 1 }
+        let old = try #require(host.window)
+        #expect(log.notes == ["make 1, up: none", "inside, up: none", "place First, up: First"])
+        log.notes = []
+        host.show(title: "Second") { second.n += 1 }
+        let new = try #require(host.window)
+        #expect(old !== new)
+        // The first window is up until the second is in its place, and it is closed only after that: at no point
+        // is there no login window.
+        #expect(log.notes == ["make 2, up: First", "inside, up: First", "place Second, up: Second",
+                              "close 1, up: Second"])
+        // The window that went was not closed by the person, so nobody is told.
+        #expect(first.n == 0)
+        #expect(second.n == 0)
+        #expect(old.delegate == nil)
+        #expect(new.delegate != nil)
+        #expect(host.window === new)
+
+        log.notes = []
+        host.close()
+        #expect(log.notes == ["close 2, up: none"])
+        #expect(first.n == 0)
+        #expect(second.n == 0)
+        #expect(host.window == nil)
+    }
+
     @Test func aWindowCanBeShownAgainAfterItWasClosed() throws {
         let closed = WiringCount()
         let host = offScreenLoginHost()
@@ -310,8 +375,10 @@ import Testing
         let r = try Self.cancelled()
         let shown = try #require(r.c.window)
         Drawn.press(.openTerminal, in: shown, r.c)
-        #expect(r.c.window == nil)
+        // The end screen stays up until Terminal has opened.
+        #expect(r.c.window != nil)
         r.parts.settle()
+        #expect(r.c.window == nil)
         #expect(r.terminals == [r.checked(.noLogin)])
         #expect(r.count("window.show") == 1)
         #expect(r.refusals.isEmpty)
@@ -392,8 +459,9 @@ import Testing
             seen[button] = Array(r.trace[before...]).filter { ["window.show", "window.close", "terminal"].contains($0) }
         }
         #expect(seen[.close] == ["window.close"])
-        #expect(seen[.openTerminal] == ["window.close", "terminal"])
-        #expect(seen[.tryAgain] == ["window.close", "window.show"])
+        // Terminal opens before the end screen goes, and a new attempt's window takes its place without a close.
+        #expect(seen[.openTerminal] == ["terminal", "window.close"])
+        #expect(seen[.tryAgain] == ["window.show"])
         // Cancel on an end screen does nothing at all.
         let r = try Self.cancelled()
         let before = r.trace

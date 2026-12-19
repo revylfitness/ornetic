@@ -406,8 +406,10 @@ extension UITest {
         // MARK: The warning sheet and the alert
 
         /// A warning sheet is up on the main window: whose it is, its one sentence, and its two buttons in the
-        /// order they are drawn. The identifiers are written out here. False when no warning came.
-        func expectWarning(_ warning: AccountLoginWarning, name: String, _ when: String) -> Bool {
+        /// order they are drawn. The identifiers are written out here. False when no warning came. Behind the
+        /// warning the login is at rest with no window, or, when the press was made on an end screen, that end
+        /// screen is still up.
+        func expectWarning(_ warning: AccountLoginWarning, name: String, overEndScreen: Bool = false, _ when: String) -> Bool {
             let up = wait("\(when): the warning", timeout: 5) {
                 login.sheet != nil && h.sheetRoot?.all().contains { $0.id == "login.sheet.text" } == true
             }
@@ -426,8 +428,13 @@ extension UITest {
                     "\(when): the sheet's buttons are \(buttons.map(\.id))")
             h.check(words(buttons) == [AccountLoginText.openTerminal, AccountLoginText.cancel],
                     "\(when): the sheet's buttons read \(words(buttons))")
-            h.check(login.state == .idle && login.window == nil && windows.host.window == nil,
-                    "\(when): the login is \(login.state) behind the warning")
+            if overEndScreen {
+                h.check(login.state == .ended && login.window != nil && windows.host.window != nil,
+                        "\(when): the login is \(login.state) behind the warning, where its end screen should still be up")
+            } else {
+                h.check(login.state == .idle && login.window == nil && windows.host.window == nil,
+                        "\(when): the login is \(login.state) behind the warning")
+            }
             return true
         }
 

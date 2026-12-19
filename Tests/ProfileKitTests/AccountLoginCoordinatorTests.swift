@@ -877,6 +877,76 @@ struct CoordRig {
         #expect(r.refusals.isEmpty)
     }
 
+    @Test func cancelOnAWarningWinsOverThatSheetsOwnOpenTerminal() {
+        for tool in [Identity.Tool.claude, .codex] {
+            // "Open Terminal", then "Cancel" after the check has run and before its answer is looked at.
+            let late = CoordRig(tool)
+            late.logsIn()
+            late.decide()
+            #expect(late.c.sheet != nil)
+            let shown = late.trace
+            late.press(.sheetTerminal)
+            #expect(late.c.state == .deciding)
+            late.parts.stepOff()
+            let answer = late.parts.takeMain()
+            #expect(answer != nil)
+            // The check would have opened Terminal: nothing changed since the sheet was shown.
+            #expect(Array(late.trace[shown.count...]) == Self.decision + ["lock.release"])
+            late.c.cancelSheet()
+            #expect(late.c.sheet == nil)
+            #expect(late.c.state == .deciding)
+            answer?()
+            late.parts.settle()
+            #expect(late.terminals.isEmpty)
+            #expect(late.refusals.isEmpty)
+            #expect(late.c.sheet == nil)
+            #expect(late.c.state == .idle)
+            #expect(late.c.window == nil)
+            #expect(!late.c.isBusy)
+            // One decision ran for the press, and its lock was given back once.
+            #expect(Array(late.trace[shown.count...]) == Self.decision + ["lock.release"])
+            #expect(late.count("lock.take") == 2 && late.count("lock.release") == 2)
+
+            // "Cancel" before the check has run at all.
+            let early = CoordRig(tool)
+            early.logsIn()
+            early.decide()
+            let before = early.trace
+            early.press(.sheetTerminal)
+            early.c.cancelSheet()
+            early.parts.settle()
+            #expect(early.terminals.isEmpty)
+            #expect(early.refusals.isEmpty)
+            #expect(early.c.sheet == nil)
+            #expect(early.c.state == .idle)
+            #expect(Array(early.trace[before.count...]) == Self.decision + ["lock.release"])
+
+            // The check would have refused: after "Cancel" that is not said either.
+            let changed = CoordRig(tool)
+            changed.logsIn()
+            changed.decide()
+            changed.parts[\.evidence] = CoordParts.nothing
+            changed.press(.sheetTerminal)
+            changed.parts.stepOff()
+            changed.c.cancelSheet()
+            changed.parts.settle()
+            #expect(changed.terminals.isEmpty)
+            #expect(changed.refusals.isEmpty)
+            #expect(!changed.trace.contains("refusal") && !changed.trace.contains("terminal"))
+            #expect(changed.c.sheet == nil)
+            #expect(changed.c.state == .idle)
+            #expect(changed.count("lock.take") == 2 && changed.count("lock.release") == 2)
+
+            // After that the next press is a fresh one, and its sheet's "Open Terminal" still opens Terminal.
+            late.decide()
+            #expect(late.c.sheet != nil)
+            late.decide(.sheetTerminal)
+            #expect(late.c.sheet == nil)
+            #expect(late.terminals == [late.checked(.hasLogin)])
+            #expect(late.refusals.isEmpty)
+        }
+    }
+
     @Test func noLoginWithoutTheInAppRoadOpensTerminalThroughTheCheckedLogin() {
         // The switch is off; the tool is a build nobody checked; the browser window was not checked on this Mac.
         let changes: [(CoordParts) -> Void] = [
@@ -1459,6 +1529,104 @@ struct CoordRig {
         #expect(idle.c.state == .idle)
     }
 
+    @Test func wakingAfterTheToolsEndWasTakenChangesNothing() {
+        let once = ["browser.close", "record.remove", "lock.release"]
+        for tool in [Identity.Tool.claude, .codex] {
+            // The tool ended while the Mac slept, and its end was taken before the waking was.
+            let done = CoordRig(tool)
+            done.toBrowser()
+            done.parts.sleep(120)
+            done.logsIn()
+            done.toolEnds()
+            done.parts.settle()
+            #expect(done.c.state == .ended)
+            #expect(done.result == AccountLoginText.finished(tool))
+            let whole = done.trace
+            let shown = done.c.window
+            done.c.macWoke()
+            done.parts.settle()
+            #expect(done.trace == whole)
+            #expect(done.c.window == shown)
+            #expect(done.c.state == .ended)
+            for step in once { #expect(done.count(step) == 1) }
+            #expect(done.refusals.isEmpty)
+
+            // The waking is taken while stopping is still under way: stopping is not begun a second time.
+            let stopping = CoordRig(tool)
+            stopping.toBrowser()
+            stopping.parts.sleep(120)
+            stopping.logsIn()
+            stopping.toolEnds()
+            stopping.parts.stepMain()
+            #expect(stopping.c.state == .stopping)
+            let begun = stopping.trace
+            stopping.c.macWoke()
+            #expect(stopping.c.state == .stopping)
+            #expect(stopping.trace == begun)
+            stopping.parts.settle()
+            #expect(stopping.c.state == .ended)
+            #expect(stopping.result == AccountLoginText.finished(tool))
+            for step in once { #expect(stopping.count(step) == 1) }
+
+            // Even when the whole limit went by in that sleep, the end that was taken first stays the reason.
+            let late = CoordRig(tool)
+            late.toBrowser()
+            late.parts.sleep(2000)
+            late.logsIn()
+            late.toolEnds()
+            late.parts.stepMain()
+            late.c.macWoke()
+            late.parts.settle()
+            #expect(late.c.state == .ended)
+            #expect(late.result == AccountLoginText.finished(tool))
+            for step in once { #expect(late.count(step) == 1) }
+        }
+    }
+
+    @Test func aToolsEndTakenAfterWakingEndsTheAttemptByWhatTheToolDidAndOnce() {
+        let once = ["browser.close", "record.remove", "lock.release"]
+        for tool in [Identity.Tool.claude, .codex] {
+            // The Mac wakes with time left; the tool's end is reported afterwards.
+            let r = CoordRig(tool)
+            r.toBrowser()
+            r.parts.sleep(120)
+            let asleep = r.trace
+            r.c.macWoke()
+            #expect(r.c.state == .browserOpen)
+            #expect(r.trace == asleep)
+            r.logsIn()
+            r.toolEnds()
+            r.parts.settle()
+            #expect(r.c.state == .ended)
+            #expect(r.result == AccountLoginText.finished(tool))
+            for step in once { #expect(r.count(step) == 1) }
+            #expect(r.refusals.isEmpty)
+
+            // The tool ended during the sleep, but the waking is taken before the tool's end is. With time left
+            // the waking ends nothing, and the tool's end, taken next, says how the attempt ended.
+            let queued = CoordRig(tool)
+            queued.toBrowser()
+            queued.parts.sleep(120)
+            queued.logsIn()
+            queued.toolEnds()
+            queued.c.macWoke()
+            #expect(queued.c.state == .browserOpen)
+            queued.parts.settle()
+            #expect(queued.c.state == .ended)
+            #expect(queued.result == AccountLoginText.finished(tool))
+            for step in once { #expect(queued.count(step) == 1) }
+
+            // A tool that ended badly is told as that, and not as time that ran out.
+            let bad = CoordRig(tool)
+            bad.toBrowser()
+            bad.parts.sleep(120)
+            bad.c.macWoke()
+            bad.toolEnds(.exited(1))
+            expectFailure(bad, .stoppedEarly)
+            #expect(bad.count("browser.close") == 1)
+        }
+    }
+
     @Test func theBrowserWindowIsNotShownWhenTheLimitPassedWhileItsCheckRan() {
         for tool in [Identity.Tool.claude, .codex] {
             let r = CoordRig(tool)
@@ -1853,7 +2021,7 @@ struct CoordRig {
         #expect(loggedIn.c.state == .ended)
     }
 
-    @Test func tryAgainIsAFreshPressThatClosesTheEndScreenFirst() {
+    @Test func tryAgainIsAFreshPressThatLeavesTheEndScreenUpUntilItIsAnswered() {
         let r = CoordRig()
         r.toBrowser()
         r.c.cancel()
@@ -1864,7 +2032,8 @@ struct CoordRig {
         #expect(r.c.state == .ended)
         let first = r.trace.count
         r.press(.tryAgain)
-        #expect(r.c.window == nil)
+        // The end screen and its window stay up while the fresh decision is in flight.
+        #expect(r.c.window != nil)
         #expect(r.c.state == .deciding)
         r.parts.stepOff()
         r.parts.stepMain()
@@ -1873,7 +2042,8 @@ struct CoordRig {
         r.handOver()
         r.parts.settle()
         #expect(r.c.state == .browserOpen)
-        #expect(Array(r.trace[first...]) == ["window.close"] + Self.decision + Self.claudeStart
+        // The new attempt's window takes the place of the end screen's: nothing is closed in between.
+        #expect(Array(r.trace[first...]) == Self.decision + Self.claudeStart
             + ["relay.confirm", "target", "browser.open"])
         r.logsIn()
         r.toolEnds()
@@ -1887,11 +2057,13 @@ struct CoordRig {
         r.toBrowser()
         r.c.cancel()
         r.parts.settle()
+        let asked = r.trace.count
         r.decide(.windowTerminal)
         #expect(r.c.window == nil)
         #expect(r.c.state == .idle)
         #expect(r.terminals == [r.checked(.noLogin)])
-        #expect(r.tail(after: "window.close") == Self.decision + ["lock.release", "terminal"])
+        // Terminal opens first, and only then does the end screen go.
+        #expect(Array(r.trace[asked...]) == Self.decision + ["lock.release", "terminal", "window.close"])
 
         // The fresh decision finds a login now: it warns instead of opening Terminal.
         let warned = CoordRig()
@@ -1902,17 +2074,20 @@ struct CoordRig {
         warned.decide(.windowTerminal)
         #expect(warned.terminals.isEmpty)
         #expect(warned.c.sheet?.warning == .claudeHasLogin)
-        #expect(warned.c.window == nil)
+        // The end screen stays up under the warning.
+        #expect(warned.c.window != nil)
+        #expect(warned.c.state == .ended)
 
-        // A plain Log In press while an end screen shows closes it first.
+        // A plain Log In press while an end screen shows leaves it up until Terminal has opened.
         let again = CoordRig()
         again.toBrowser()
         again.c.cancel()
         again.parts.settle()
         again.parts[\.switchOn] = false
+        let pressed = again.trace.count
         again.decide(.logIn)
         #expect(again.c.window == nil)
-        #expect(again.tail(after: "window.close") == Self.decision + ["lock.release", "terminal"])
+        #expect(Array(again.trace[pressed...]) == Self.decision + ["lock.release", "terminal", "window.close"])
     }
 
     @Test func openTerminalInTheWindowFirstStopsTheAttemptAndThenDecidesFresh() {
@@ -1929,12 +2104,12 @@ struct CoordRig {
             #expect(r.c.window == nil)
             #expect(r.c.state == .idle)
             #expect(r.count("terminal") == 1)
-            // Terminal opens only after the attempt gave its lock back and the window is gone.
-            #expect(r.tail(after: "window.close") == Self.decision + ["lock.release", "terminal"])
+            // Terminal opens only after the attempt gave its lock back, and the window goes after Terminal opened.
+            let asked = r.trace.lastIndex(of: "lock.take") ?? 0
+            #expect(Array(r.trace[asked...]) == Self.decision + ["lock.release", "terminal", "window.close"])
             #expect(r.count("lock.release") == 2)
             #expect(r.count("window.close") == 1)
-            let closed = r.trace.firstIndex(of: "window.close") ?? 0
-            #expect(r.trace[..<closed].last == "lock.release")
+            #expect(r.trace[..<asked].last == "lock.release")
         }
 
         // A press for another account than the window's is refused and the attempt goes on.
@@ -2010,6 +2185,501 @@ struct CoordRig {
         #expect(!ended.trace.contains("window.close"))
         ended.decide(.tryAgain)
         #expect(ended.count("lock.take") == 1)
+    }
+
+    @Test func aToolThatMayStillRunIsNotSaidWhileTheAppIsQuitting() {
+        for state in [AccountLoginCoordinator.State.waitingForLinkOrCode, .browserOpen, .waitingForCLI] {
+            // The person closes the login window, and the app is asked to quit before stopping has completed.
+            let r = CoordRig()
+            r.parts[\.stopConfirms] = false
+            r.to(state)
+            r.parts.closeWindow()
+            #expect(r.c.state == .stopping)
+            r.quit()
+            #expect(r.replies == 0)
+            r.parts.settle()
+            #expect(r.refusals.isEmpty)
+            #expect(!r.trace.contains("refusal"))
+            #expect(r.replies == 1)
+            #expect(r.c.state == .idle)
+            #expect(r.c.window == nil)
+            #expect(!r.c.isBusy)
+            #expect(r.count("tool.stop") == 1)
+            // The five seconds pass afterwards: nothing is said then either, and nobody is answered twice.
+            r.parts.advance(10)
+            #expect(r.replies == 1)
+            #expect(r.refusals.isEmpty)
+
+            // The other way round: the app is asked to quit, and the person closes the window while the attempt
+            // is being stopped for that.
+            let quitFirst = CoordRig()
+            quitFirst.parts[\.stopConfirms] = false
+            quitFirst.to(state)
+            quitFirst.quit()
+            #expect(quitFirst.c.state == .stopping)
+            quitFirst.parts.closeWindow()
+            #expect(quitFirst.replies == 0)
+            quitFirst.parts.settle()
+            #expect(quitFirst.refusals.isEmpty)
+            #expect(!quitFirst.trace.contains("refusal"))
+            #expect(quitFirst.replies == 1)
+            #expect(quitFirst.c.state == .idle)
+            quitFirst.parts.advance(10)
+            #expect(quitFirst.replies == 1)
+            #expect(quitFirst.refusals.isEmpty)
+        }
+    }
+
+    // MARK: The end screen while a decision is in flight
+
+    /// The three ways a decision is asked for from the login window.
+    enum FollowUp: CaseIterable {
+        /// "Try Again" on the end screen.
+        case tryAgain
+        /// "Open Terminal" on the end screen.
+        case endTerminal
+        /// "Open Terminal" during the attempt: the attempt is stopped first, and then the decision is asked for.
+        case attemptTerminal
+    }
+
+    /// A cancelled login whose end screen is up, with a decision asked for from the login window and nothing of
+    /// that decision run yet. `switchOn` is what Settings says once the first browser window is open.
+    static func held(_ road: FollowUp, switchOn: Bool = true) throws -> CoordRig {
+        let r = CoordRig()
+        r.toBrowser()
+        r.parts[\.switchOn] = switchOn
+        switch road {
+        case .tryAgain, .endTerminal:
+            r.c.cancel()
+            r.parts.settle()
+            try #require(r.c.state == .ended)
+            r.press(road == .tryAgain ? .tryAgain : .windowTerminal)
+        case .attemptTerminal:
+            r.press(.windowTerminal)
+            // The attempt is stopped and its end screen comes up; only then is the decision asked for.
+            try #require(r.c.state == .stopping)
+            r.parts.stepOff()
+            r.parts.stepMain()
+        }
+        try #require(r.c.state == .deciding)
+        try #require(r.parts[\.offJobs].count == 1)
+        try #require(r.parts[\.mainJobs].isEmpty)
+        return r
+    }
+
+    /// What was asked from `mark` on, in any order.
+    static func since(_ r: CoordRig, _ mark: Int) -> [String] {
+        Array(r.trace[mark...]).sorted()
+    }
+
+    @Test func theEndScreenStaysUpWhileADecisionAskedInTheWindowIsInFlight() throws {
+        for road in FollowUp.allCases {
+            let r = try Self.held(road)
+            #expect(r.c.isBusy)
+            #expect(r.c.windowIsUp)
+            #expect(r.result == AccountLoginText.cancelled)
+            #expect(r.buttons == [.close, .openTerminal, .tryAgain])
+            #expect(r.count("window.close") == 0)
+            #expect(r.count("window.show") == 1)
+            #expect(r.terminals.isEmpty)
+            // The decision's work away from the main thread has run, and its answer has not been looked at yet.
+            r.parts.stepOff()
+            #expect(r.c.state == .deciding)
+            #expect(r.c.windowIsUp)
+            #expect(r.result == AccountLoginText.cancelled)
+            #expect(r.count("window.close") == 0)
+            #expect(r.terminals.isEmpty)
+            // While the decision is in flight the end screen's buttons ask for nothing more.
+            let before = r.trace
+            r.press(.tryAgain)
+            r.press(.windowTerminal)
+            #expect(r.trace == before)
+            #expect(r.parts[\.offJobs].isEmpty)
+            #expect(r.parts[\.mainJobs].count == 1)
+        }
+    }
+
+    @Test func aNewAttemptTakesTheEndScreensPlaceInTheWindow() throws {
+        let r = try Self.held(.tryAgain)
+        let asked = r.trace.count
+        r.parts.stepOff()
+        #expect(r.c.window?.end != nil)
+        r.parts.stepMain()
+        // The window is shown for the new attempt, and nothing was closed in between.
+        #expect(Array(r.trace[asked...]) == Self.decision + ["window.show"])
+        #expect(r.c.state == .starting)
+        #expect(r.c.window?.end == nil)
+        #expect(r.buttons == [.cancel, .openTerminal])
+        r.parts.settle()
+        #expect(r.c.state == .waitingForLinkOrCode)
+        #expect(Array(r.trace[asked...]) == Self.decision + Self.claudeStart)
+        #expect(r.count("window.close") == 0)
+        #expect(r.parts[\.titles].count == 2)
+        // The window the end screen was in has nothing more to say to the new attempt.
+        r.parts[\.windowClosed].first?()
+        #expect(r.c.state == .waitingForLinkOrCode)
+        #expect(r.c.windowIsUp)
+        // The new attempt ends like any other, on an end screen of its own.
+        r.c.cancel()
+        r.parts.settle()
+        #expect(r.c.state == .ended)
+        #expect(r.result == AccountLoginText.cancelled)
+        #expect(r.count("window.close") == 0)
+    }
+
+    @Test func terminalOpensBeforeTheEndScreenGoes() throws {
+        for road in FollowUp.allCases {
+            // "Try Again" leads to Terminal when Settings has been switched off by then.
+            let r = try Self.held(road, switchOn: road != .tryAgain)
+            let asked = r.trace.count
+            r.parts.stepOff()
+            #expect(Array(r.trace[asked...]) == Self.decision + ["lock.release"])
+            #expect(r.c.windowIsUp)
+            #expect(r.terminals.isEmpty)
+            r.parts.stepMain()
+            #expect(Array(r.trace[asked...]) == Self.decision + ["lock.release", "terminal", "window.close"])
+            #expect(r.terminals == [r.checked(.noLogin)])
+            #expect(r.c.window == nil)
+            #expect(r.c.state == .idle)
+            #expect(!r.c.isBusy)
+            #expect(r.c.sheet == nil)
+            #expect(r.refusals.isEmpty)
+            // Nothing more follows.
+            let after = r.trace
+            r.parts.settle()
+            #expect(r.trace == after)
+            #expect(r.count("window.close") == 1)
+            #expect(r.count("window.show") == 1)
+        }
+    }
+
+    @Test func aRefusalLeavesTheEndScreenUp() throws {
+        for road in FollowUp.allCases {
+            let r = try Self.held(road)
+            let asked = r.trace.count
+            // The account is no longer what the end screen was drawn for.
+            r.parts[\.target] = .changed
+            r.parts.stepOff()
+            r.parts.stepMain()
+            #expect(Array(r.trace[asked...]) == ["lock.take", "target", "lock.release", "refusal"])
+            #expect(r.refusals == [r.text(.accountChanged)])
+            #expect(r.c.state == .ended)
+            #expect(!r.c.isBusy)
+            #expect(r.c.windowIsUp)
+            #expect(r.result == AccountLoginText.cancelled)
+            #expect(r.buttons == [.close, .openTerminal, .tryAgain])
+            #expect(r.terminals.isEmpty)
+            #expect(r.c.sheet == nil)
+            #expect(r.count("window.close") == 0)
+            #expect(r.count("window.show") == 1)
+            let after = r.trace
+            r.parts.settle()
+            #expect(r.trace == after)
+            // The end screen is still the person's to close.
+            r.c.close()
+            #expect(r.c.state == .idle)
+            #expect(r.c.window == nil)
+            #expect(r.count("window.close") == 1)
+            #expect(r.count("refusal") == 1)
+        }
+    }
+
+    @Test func aWarningLeavesTheEndScreenUpAndItsAnswerSaysWhatBecomesOfIt() throws {
+        for road in FollowUp.allCases {
+            /// The decision finds a login that was not there when the end screen was drawn, and warns.
+            func warned() throws -> CoordRig {
+                let r = try Self.held(road)
+                r.logsIn()
+                r.parts.stepOff()
+                r.parts.stepMain()
+                #expect(r.c.sheet?.warning == .claudeHasLogin)
+                #expect(r.c.sheet?.reference == r.ref)
+                #expect(r.c.state == .ended)
+                #expect(!r.c.isBusy)
+                #expect(r.c.windowIsUp)
+                #expect(r.result == AccountLoginText.cancelled)
+                #expect(r.buttons == [.close, .openTerminal, .tryAgain])
+                #expect(r.terminals.isEmpty)
+                #expect(r.refusals.isEmpty)
+                #expect(r.count("window.close") == 0)
+                #expect(r.count("window.show") == 1)
+                return r
+            }
+
+            // "Open Terminal" on the warning: Terminal opens, and then the end screen goes.
+            let opened = try warned()
+            let pressed = opened.trace.count
+            opened.press(.sheetTerminal)
+            #expect(opened.c.state == .deciding)
+            #expect(opened.c.windowIsUp)
+            opened.parts.stepOff()
+            #expect(opened.c.windowIsUp)
+            #expect(opened.count("window.close") == 0)
+            opened.parts.stepMain()
+            #expect(Array(opened.trace[pressed...]) == Self.decision + ["lock.release", "terminal", "window.close"])
+            #expect(opened.terminals == [opened.checked(.hasLogin)])
+            #expect(opened.c.sheet == nil)
+            #expect(opened.c.window == nil)
+            #expect(opened.c.state == .idle)
+            #expect(opened.refusals.isEmpty)
+
+            // "Cancel" on the warning: the end screen stays as it was.
+            let cancelled = try warned()
+            let before = cancelled.trace
+            cancelled.c.cancelSheet()
+            cancelled.parts.settle()
+            #expect(cancelled.c.sheet == nil)
+            #expect(cancelled.c.state == .ended)
+            #expect(cancelled.c.windowIsUp)
+            #expect(cancelled.result == AccountLoginText.cancelled)
+            #expect(cancelled.buttons == [.close, .openTerminal, .tryAgain])
+            #expect(cancelled.trace == before)
+            #expect(cancelled.terminals.isEmpty)
+
+            // A button on the end screen pressed under the warning takes the warning down at once.
+            for press in [CoordRig.Press.tryAgain, .windowTerminal] {
+                let again = try warned()
+                again.press(press)
+                #expect(again.c.sheet == nil)
+                #expect(again.c.state == .deciding)
+                #expect(again.c.windowIsUp)
+                again.parts.settle()
+                // The login is still there, so the fresh decision warns once more, over the same end screen.
+                #expect(again.c.sheet?.warning == .claudeHasLogin)
+                #expect(again.c.state == .ended)
+                #expect(again.c.windowIsUp)
+                #expect(again.terminals.isEmpty)
+                #expect(again.count("window.close") == 0)
+            }
+        }
+    }
+
+    @Test func closeDuringADecisionAskedInTheWindowCallsItOff() throws {
+        for road in FollowUp.allCases {
+            // "Close" before any of the decision has run, and after its work away from the main thread has run.
+            for late in [false, true] {
+                let r = try Self.held(road)
+                let asked = r.trace.count
+                let starts = r.count("tool.start")
+                if late { r.parts.stepOff() }
+                r.c.close()
+                #expect(r.c.window == nil)
+                // The decision is still in flight, and the app still waits for it.
+                #expect(r.c.state == .deciding)
+                #expect(r.c.isBusy)
+                r.parts.settle()
+                #expect(r.c.state == .idle)
+                #expect(!r.c.isBusy)
+                #expect(r.c.window == nil)
+                #expect(r.c.sheet == nil)
+                #expect(r.terminals.isEmpty)
+                #expect(r.refusals.isEmpty)
+                #expect(r.count("tool.start") == starts)
+                #expect(r.count("window.show") == 1)
+                // One decision ran, its lock was given back once, and the window was closed once.
+                #expect(Self.since(r, asked) == (Self.decision + ["lock.release", "window.close"]).sorted())
+            }
+        }
+    }
+
+    @Test func thePersonClosingTheWindowDuringADecisionAskedInItCallsItOff() throws {
+        for road in FollowUp.allCases {
+            for late in [false, true] {
+                let r = try Self.held(road)
+                let asked = r.trace.count
+                let starts = r.count("tool.start")
+                if late { r.parts.stepOff() }
+                r.parts.closeWindow()
+                #expect(r.c.window == nil)
+                #expect(r.c.state == .deciding)
+                #expect(r.c.isBusy)
+                r.parts.settle()
+                #expect(r.c.state == .idle)
+                #expect(!r.c.isBusy)
+                #expect(r.c.window == nil)
+                #expect(r.c.sheet == nil)
+                #expect(r.terminals.isEmpty)
+                #expect(r.refusals.isEmpty)
+                #expect(r.count("tool.start") == starts)
+                #expect(r.count("window.show") == 1)
+                // One decision ran and its lock was given back once. The person closed the window: Ornetic does
+                // not close it again.
+                #expect(Self.since(r, asked) == (Self.decision + ["lock.release"]).sorted())
+            }
+        }
+    }
+
+    @Test func quitDuringADecisionAskedInTheWindowIsAnsweredOnceAndOpensNothing() throws {
+        for road in FollowUp.allCases {
+            for late in [false, true] {
+                let r = try Self.held(road)
+                let asked = r.trace.count
+                let starts = r.count("tool.start")
+                if late { r.parts.stepOff() }
+                r.quit()
+                #expect(r.replies == 0)
+                #expect(r.c.isBusy)
+                r.parts.settle()
+                #expect(r.replies == 1)
+                #expect(!r.c.isBusy)
+                #expect(r.terminals.isEmpty)
+                #expect(r.refusals.isEmpty)
+                #expect(r.c.sheet == nil)
+                #expect(r.count("tool.start") == starts)
+                #expect(r.count("window.show") == 1)
+                #expect(r.count("window.close") == 0)
+                // The end screen is still up, with "Close" only.
+                #expect(r.c.state == .ended)
+                #expect(r.result == AccountLoginText.cancelled)
+                #expect(r.buttons == [.close])
+                // A decision that had taken the lock gave it back once; one that saw the quit first took nothing.
+                #expect(Self.since(r, asked) == (late ? (Self.decision + ["lock.release"]).sorted() : []))
+                // The five seconds pass: nobody is answered twice.
+                r.parts.advance(10)
+                #expect(r.replies == 1)
+                #expect(r.terminals.isEmpty)
+            }
+        }
+    }
+
+    @Test func aLogInPressElsewhereLeavesTheEndScreenUpUntilItHasItsAnswer() throws {
+        let other = CoordParts.ref(.claude, slug: "other")
+        /// A cancelled login on its end screen, and a press for another account that waits for its decision.
+        func pressed(_ press: CoordRig.Press = .logIn, switchOn: Bool = true) throws -> (r: CoordRig, asked: Int) {
+            let r = CoordRig()
+            r.toBrowser()
+            r.c.cancel()
+            r.parts.settle()
+            try #require(r.c.state == .ended)
+            r.parts[\.switchOn] = switchOn
+            let asked = r.trace.count
+            r.c.press(press, reference: other, name: "Other")
+            // The end screen of the first account is still up while the decision is in flight.
+            #expect(r.c.state == .deciding)
+            #expect(r.c.window?.reference == r.ref)
+            #expect(r.result == AccountLoginText.cancelled)
+            #expect(r.buttons == [.close, .openTerminal, .tryAgain])
+            #expect(r.count("window.close") == 0)
+            return (r, asked)
+        }
+
+        // A login that starts in the app takes the end screen's place.
+        for press in [CoordRig.Press.logIn, .logInNow] {
+            let (r, asked) = try pressed(press)
+            r.parts.stepOff()
+            #expect(r.c.window?.reference == r.ref)
+            r.parts.stepMain()
+            #expect(Array(r.trace[asked...]) == Self.decision + ["window.show"])
+            #expect(r.c.state == .starting)
+            #expect(r.c.window?.reference == other)
+            #expect(r.c.window?.name == "Other")
+            #expect(r.c.window?.end == nil)
+            r.parts.settle()
+            #expect(Array(r.trace[asked...]) == Self.decision + Self.claudeStart)
+            #expect(r.count("window.close") == 0)
+            #expect(r.parts[\.titles] == [AccountLoginText.title("Work"), AccountLoginText.title("Other")])
+        }
+
+        // Terminal opens before the end screen goes.
+        let (terminal, asked) = try pressed(switchOn: false)
+        terminal.parts.stepOff()
+        #expect(terminal.c.windowIsUp)
+        terminal.parts.stepMain()
+        #expect(Array(terminal.trace[asked...]) == Self.decision + ["lock.release", "terminal", "window.close"])
+        #expect(terminal.terminals == [.login(ref: other, name: "Other", cli: terminal.parts.cliNow(.claude),
+                                              agreed: .noLogin)])
+        #expect(terminal.c.window == nil)
+        #expect(terminal.c.state == .idle)
+
+        // A refusal leaves the end screen as it was.
+        let (refused, from) = try pressed()
+        refused.parts[\.target] = .changed
+        refused.parts.settle()
+        #expect(Array(refused.trace[from...]) == ["lock.take", "target", "lock.release", "refusal"])
+        #expect(refused.refusals == [AccountLoginText.failure(.accountChanged, tool: .claude, account: "Other")])
+        #expect(refused.c.state == .ended)
+        #expect(refused.c.window?.reference == refused.ref)
+        #expect(refused.result == AccountLoginText.cancelled)
+        #expect(refused.buttons == [.close, .openTerminal, .tryAgain])
+        #expect(refused.count("window.close") == 0)
+
+        // "Log In Now" never opens Terminal: it is refused, and the end screen stays.
+        let (now, mark) = try pressed(.logInNow, switchOn: false)
+        now.parts.settle()
+        #expect(Array(now.trace[mark...]) == Self.decision + ["lock.release", "refusal"])
+        #expect(now.refusals == [AccountLoginText.failure(.logInNowSkipped, tool: .claude, account: "Other")])
+        #expect(now.terminals.isEmpty)
+        #expect(now.c.state == .ended)
+        #expect(now.c.window?.reference == now.ref)
+        #expect(now.count("window.close") == 0)
+
+        // A warning for the other account leaves the end screen up; its "Open Terminal" then closes it after
+        // Terminal opened.
+        let (warned, start) = try pressed()
+        warned.logsIn()
+        warned.parts.settle()
+        #expect(warned.c.sheet?.reference == other)
+        #expect(warned.c.state == .ended)
+        #expect(warned.c.window?.reference == warned.ref)
+        #expect(warned.count("window.close") == 0)
+        warned.c.press(.sheetTerminal, reference: other, name: "Other")
+        warned.parts.settle()
+        #expect(Array(warned.trace[start...]) == Self.decision + ["lock.release"] + Self.decision
+            + ["lock.release", "terminal", "window.close"])
+        #expect(warned.terminals == [.login(ref: other, name: "Other", cli: warned.parts.cliNow(.claude),
+                                            agreed: .hasLogin)])
+        #expect(warned.c.window == nil)
+        #expect(warned.c.state == .idle)
+
+        // The press was not made on the end screen, so it goes on when the end screen is closed meanwhile,
+        // by "Close" or by the person closing the window.
+        for byButton in [true, false] {
+            let (r, asked) = try pressed()
+            if byButton { r.c.close() } else { r.parts.closeWindow() }
+            #expect(r.c.window == nil)
+            #expect(r.c.state == .deciding)
+            r.parts.settle()
+            #expect(r.c.state == .waitingForLinkOrCode)
+            #expect(r.c.window?.reference == other)
+            #expect(Array(r.trace[asked...]) == (byButton ? ["window.close"] : []) + Self.decision + Self.claudeStart)
+
+            let (t, from) = try pressed(switchOn: false)
+            if byButton { t.c.close() } else { t.parts.closeWindow() }
+            t.parts.settle()
+            #expect(t.terminals.count == 1)
+            #expect(t.c.state == .idle)
+            #expect(t.c.window == nil)
+            // Terminal opens, and the end screen that is already gone is not closed a second time.
+            #expect(Array(t.trace[from...]) == (byButton ? ["window.close"] : []) + Self.decision
+                + ["lock.release", "terminal"])
+        }
+    }
+
+    @Test func closingTheWindowWhileOpenTerminalStopsTheAttemptCallsTerminalOff() {
+        for state in CoordRig.active {
+            // The person closes the window before the stopping work has run, and after it has run.
+            for late in [false, true] {
+                let r = CoordRig()
+                r.to(state)
+                r.press(.windowTerminal)
+                #expect(r.c.state == .stopping)
+                if late { r.parts.stepOff() }
+                r.parts.closeWindow()
+                #expect(r.c.window == nil)
+                r.parts.settle()
+                // Closing the window counts as "Cancel": no end screen, no Terminal, and no decision asked for.
+                #expect(r.terminals.isEmpty)
+                #expect(r.c.window == nil)
+                #expect(r.c.state == .idle)
+                #expect(!r.c.isBusy)
+                #expect(r.c.sheet == nil)
+                #expect(r.refusals.isEmpty)
+                #expect(r.count("lock.take") == 1)
+                #expect(r.count("lock.release") == 1)
+                #expect(r.count("window.show") == 1)
+                #expect(r.count("window.close") == 0)
+            }
+        }
     }
 
     // MARK: What arrives too late
@@ -2255,6 +2925,44 @@ struct CoordRig {
         #expect(none.result == none.text(.couldNotStart))
         #expect(!none.trace.contains("record.remove"))
         #expect(none.count("lock.release") == 1)
+    }
+
+    /// A start that was refused before anything was started wrote no record. A record that is there all the same
+    /// was written by something else, an earlier login for one, and it stays where it is.
+    @Test func aRecordThisAttemptDidNotWriteStaysAfterARefusedStart() throws {
+        // Every step at which the real start refuses without having started anything.
+        let steps: [AccountLoginRunner.Step] = [.tool, .lock, .earlierRecord, .toolChanged, .environment, .launch]
+        for step in steps {
+            for tool in [Identity.Tool.claude, .codex] {
+                let r = CoordRig(tool)
+                let failure = AccountLoginRunner.Failure(step: step, ending: .nothingStarted, recordRemains: true)
+                let said = try #require(failure.shown)
+                r.parts[\.startFailure] = failure
+                r.decide()
+                #expect(r.c.state == .ended, "\(step) \(tool)")
+                #expect(r.result == r.text(said), "\(step) \(tool)")
+                #expect(!r.trace.contains("record.remove"), "\(step) \(tool)")
+                #expect(r.count("lock.release") == 1, "\(step) \(tool)")
+                // Stopping still runs in its order, without that one step, and the lock goes last.
+                let relayFirst = ["relay.close", "reading", "relay.removeFolder", "lock.release"]
+                #expect(r.tail(after: "tool.start") == (tool == .claude ? relayFirst : ["reading", "lock.release"]),
+                        "\(step) \(tool)")
+                // The lock was given back, so the next press is decided afresh and takes it again.
+                #expect(r.buttons == [.close, .openTerminal, .tryAgain], "\(step) \(tool)")
+                r.c.close()
+                r.parts[\.startFailure] = nil
+                r.decide()
+                #expect(r.count("lock.take") == 2, "\(step) \(tool)")
+                #expect(r.c.state == .waitingForLinkOrCode, "\(step) \(tool)")
+            }
+        }
+
+        // A record that a failed start of this attempt left is still deleted once the tool is confirmed gone.
+        let own = CoordRig()
+        own.parts[\.startFailure] = AccountLoginRunner.Failure(step: .resume, ending: .confirmedGone, recordRemains: true)
+        own.decide()
+        #expect(own.count("record.remove") == 1)
+        #expect(own.tail(after: "record.remove") == ["lock.release"])
     }
 
     // MARK: Quit

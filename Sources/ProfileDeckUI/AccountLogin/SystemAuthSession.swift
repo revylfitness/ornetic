@@ -15,7 +15,7 @@ import Foundation
 /// reports an end at all. So the end is taken on any thread and any number of times, always passed on to the
 /// main thread later, and counted there at most once and never after a close.
 @MainActor
-public enum SystemAuthSession {
+enum SystemAuthSession {
     /// The callback scheme given to the system. Ornetic registers no such scheme and the login never uses it;
     /// the system only wants one named.
     static let unusedScheme = "ornetic-login-window-unused"
@@ -122,8 +122,8 @@ public enum SystemAuthSession {
     /// called. Otherwise `closed` is called once, on the main thread and after this call has returned, when
     /// the window is gone for any reason other than the returned `close`. `close` closes the window once and
     /// does nothing after that, or after the window is gone.
-    public static func open(_ address: URL, anchor: @MainActor () -> NSWindow?,
-                            closed: @escaping @MainActor () -> Void) -> AccountLoginBrowser? {
+    static func open(_ address: URL, anchor: @MainActor () -> NSWindow?,
+                     closed: @escaping @MainActor () -> Void) -> AccountLoginBrowser? {
         open(address, anchor: anchor, closed: closed, system: live)
     }
 

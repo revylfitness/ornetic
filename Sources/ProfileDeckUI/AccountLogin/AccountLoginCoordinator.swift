@@ -260,7 +260,10 @@ private enum AccountLoginJobs {
             tool: i.ref.tool, reason: i.reason, browserShown: i.browserShown, confirmedGone: confirmed,
             before: i.before, snapshot: snapshot))
         if let relay = i.relay { _ = relay.removeFolder() }
-        let recordExists = i.running != nil || i.runnerFailure?.recordRemains == true
+        // A start that was refused before anything was started wrote no record. A record that is there all the
+        // same was written by something else, and it stays.
+        let ownRecord = i.runnerFailure.map { $0.recordRemains && $0.ending != .nothingStarted } ?? false
+        let recordExists = i.running != nil || ownRecord
         if recordExists, confirmed { _ = i.hold.removeRecord() }
         // A start that failed without a record and without confirming the tool gone leaves only this lock
         // between that tool and a second login, so the lock stays held for as long as the app runs.
@@ -372,7 +375,7 @@ public final class AccountLoginCoordinator {
                 refuse(.stopUnconfirmed, tool: kept.tool, account: name)
                 return
             }
-            closeEndScreen()
+            // An end screen that is up stays where it is until this press has its answer.
             sheet = nil
             decide(press == .logIn ? .logIn : .logInNow, ref, name, shown: nil)
         case .sheetTerminal:
@@ -396,12 +399,12 @@ public final class AccountLoginCoordinator {
                 return
             }
             guard let end = endScreen, end.buttons.openTerminal, end.ref == ref else { return }
-            closeEndScreen()
-            decide(.windowTerminal, ref, end.name, shown: nil)
+            sheet = nil
+            decide(.windowTerminal, ref, end.name, shown: nil, endScreen: end.generation)
         case .tryAgain:
             guard let end = endScreen, end.buttons.tryAgain, end.ref == ref else { return }
-            closeEndScreen()
-            decide(.logIn, ref, end.name, shown: nil)
+            sheet = nil
+            decide(.logIn, ref, end.name, shown: nil, endScreen: end.generation)
         }
     }
 
@@ -421,11 +424,12 @@ public final class AccountLoginCoordinator {
         closeEndScreen()
     }
 
+    /// Takes the end screen and its window down. A decision in flight stays in flight.
     private func closeEndScreen() {
         guard endScreen != nil else { return }
         endScreen = nil
         window = nil
-        state = .idle
+        if state == .ended { state = .idle }
         deps.closeWindow()
     }
 
@@ -440,29 +444,50 @@ public final class AccountLoginCoordinator {
 
     // MARK: Decision
 
+    /// Asks for one fresh decision. An end screen that is up stays up, with its window, while the decision is in
+    /// flight, so that the app is never left without a window in between. `owner` is the end screen the press
+    /// was made on, for "Try Again" and "Open Terminal" in the login window; nil for a press made elsewhere.
     private func decide(_ rule: AccountLoginRules.Press, _ ref: AccountRef, _ name: String,
-                        shown: AccountLoginSheet?) {
+                        shown: AccountLoginSheet?, endScreen owner: UInt64? = nil) {
         state = .deciding
         let ask = AccountLoginJobs.Ask(press: rule, ref: ref, switchOn: deps.switchOn(), shown: shown)
         let logInNow = rule == .logInNow
         let fromSheet = shown != nil
         deps.offMain { [deps, flags] in
             let answer = AccountLoginJobs.decide(ask, deps, flags)
-            deps.onMain { self.decided(answer, ref, name, logInNow: logInNow, fromSheet: fromSheet) }
+            deps.onMain {
+                self.decided(answer, ref, name, logInNow: logInNow, fromSheet: fromSheet, endScreen: owner)
+            }
         }
     }
 
     /// The decision came back. The quit flag is looked at again here, immediately before anything is shown,
     /// handed to Terminal or started: a Terminal launch not yet handed over when the app began quitting is dropped.
+    /// An end screen that is still up stays up after a refusal, a warning or a dropped press; Terminal opens
+    /// before it is closed; a new attempt takes its place in the window.
     private func decided(_ d: AccountLoginJobs.Decision, _ ref: AccountRef, _ name: String, logInNow: Bool,
-                         fromSheet: Bool) {
+                         fromSheet: Bool, endScreen owner: UInt64?) {
         guard state == .deciding else {
             release(d.hold)
             return
         }
-        state = .idle
+        state = endScreen == nil ? .idle : .ended
         defer { answerQuitIfFree() }
-        if fromSheet { sheet = nil }
+        if fromSheet {
+            // "Cancel" on the sheet wins over the sheet's own "Open Terminal": with the sheet gone, the lock is
+            // given back and nothing else happens.
+            guard sheet != nil else {
+                release(d.hold)
+                return
+            }
+            sheet = nil
+        }
+        if let owner, endScreen?.generation != owner {
+            // The press was made on an end screen, and that end screen has gone since: "Close" was pressed, or
+            // the person closed the window. That counts as calling the press off.
+            release(d.hold)
+            return
+        }
         guard !flags.isQuitting else {
             release(d.hold)
             sheet = nil
@@ -485,18 +510,22 @@ public final class AccountLoginCoordinator {
                 return
             }
             deps.openTerminal(.login(ref: ref, name: name, cli: cli, agreed: agreed))
+            closeEndScreen()
         case .terminalUnchecked:
             guard !logInNow else {
                 refuse(.logInNowSkipped, tool: ref.tool, account: name)
                 return
             }
             deps.openTerminal(.plain(ref: ref, name: name))
+            closeEndScreen()
         case .startInApp:
             guard !fromSheet, let hold = d.hold, let cli = d.cli, let route = d.route else {
                 release(d.hold)
                 refuse(.notSafe, tool: ref.tool, account: name)
                 return
             }
+            // The end screen is dropped without closing its window: the new attempt is shown in its place.
+            endScreen = nil
             begin(ref, name, cli, route, hold)
         }
     }
@@ -710,7 +739,7 @@ public final class AccountLoginCoordinator {
         if let end = endScreen, end.generation == generation {
             endScreen = nil
             window = nil
-            state = .idle
+            if state == .ended { state = .idle }
         }
     }
 
@@ -754,7 +783,9 @@ public final class AccountLoginCoordinator {
     }
 
     /// The Mac woke. Timers may have slept; the clock has not. If the attempt's time is up, the browser window
-    /// is closed and stopping runs.
+    /// is closed and stopping runs. That the tool has ended is not looked at here: the tool's end is reported
+    /// by its own end event, which is delivered once whether or not the Mac slept, so waking only has to look
+    /// at the clock.
     public func macWoke() {
         guard let running = attempt, state.isActive else { return }
         tick(running.generation)
@@ -811,18 +842,12 @@ public final class AccountLoginCoordinator {
         defer { answerQuitIfFree() }
         let quitting = flags.isQuitting
         let tool = ended.ref.tool
-        if ended.followUp, done.confirmed, !quitting {
-            // "Open Terminal" was pressed in the window and the attempt is confirmed stopped: the window goes,
-            // and a fresh decision says whether Terminal may open.
-            window = nil
-            if !ended.windowClosed { deps.closeWindow() }
-            decide(.windowTerminal, ended.ref, ended.name, shown: nil)
-            return
-        }
         if ended.windowClosed {
-            // No window is left to show an end screen in. A tool that may still be running is said anyway.
+            // No window is left to show an end screen in, and closing it called off an "Open Terminal" pressed
+            // in it. A tool that may still be running is said anyway, unless the app is quitting, when nothing
+            // more is put in front of the person.
             state = .idle
-            if !done.confirmed { refuse(.stopUnconfirmed, tool: tool, account: ended.name) }
+            if !done.confirmed, !quitting { refuse(.stopUnconfirmed, tool: tool, account: ended.name) }
             return
         }
         let buttons = AccountLoginEnding.buttons(
@@ -833,6 +858,12 @@ public final class AccountLoginCoordinator {
                                              stateLine: AccountLoginEnding.stateLine(done.snapshot))
         window?.buttons = buttons.shown
         state = .ended
+        if ended.followUp, done.confirmed, !quitting {
+            // "Open Terminal" was pressed in the window during the attempt, and the attempt is confirmed
+            // stopped: a fresh decision says whether Terminal may open. The end screen stays up meanwhile, and
+            // the decision is its own, as if the button had been pressed on it.
+            decide(.windowTerminal, ended.ref, ended.name, shown: nil, endScreen: generation)
+        }
     }
 
     // MARK: Quit

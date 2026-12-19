@@ -933,8 +933,9 @@ import Testing
             let o = try loginOutcome(file(text, "login.command", in: h), r, canary: true)
             #expect(o.status == 0, "\(o.output)")
             #expect(!FileOps.entryExists(r.canary), "something in the script ran as a command")
-            // The window title carries the name as plain text.
-            #expect(o.output == title(tool, hostile.text))
+            // The window title carries the name as plain text, without its line breaks: a control character
+            // never reaches a title.
+            #expect(o.output == title(tool, hostile.text.replacingOccurrences(of: "\n", with: "")))
             let started = try only(r.toolStarts)
             #expect(started.program == r.launch.cli.realPath)
             #expect(started.words == [hostile.text])
@@ -1142,6 +1143,195 @@ import Testing
         lines.append(r.program.path.shellQuoted + " pdctl 'login-gate' " + gate.map(\.shellQuoted).joined(separator: " ") + " || exit 1")
         lines.append("exec " + r.launch.cli.realPath.shellQuoted + " " + (tool == .codex ? "'login'" : "'/login'"))
         #expect(try loginText(r) == lines.joined(separator: "\n") + "\n")
+    }
+
+    // MARK: A name in the window title
+
+    /// Names with a character a terminal takes as a command, each next to the same name without it. The
+    /// characters are written by their numbers, so none of them stands in this file.
+    static let namesWithCommands: [(String, String)] = [
+        ("Wo\u{1B}rk", "Work"),
+        ("Work\u{07}", "Work"),
+        ("Wo\nrk", "Work"),
+        ("\tWork", "Work"),
+        ("Wo\u{7F}rk", "Work"),
+        ("Wo\u{9B}rk", "Work"),
+        ("Work\u{1B}]0;Other\u{07}", "Work]0;Other"),
+        ("\u{1B}\u{07}\n\t\u{7F}\u{9B}\r\u{00A0}Wörk · 2\u{85}", "\u{00A0}Wörk · 2"),
+        ("\u{1B}\u{9B}", ""),
+    ]
+
+    /// The line of a script that sets the window title.
+    func titleLine(_ script: String) throws -> String {
+        let lines = script.components(separatedBy: "\n").filter { $0.hasPrefix("printf ") }
+        try #require(lines.count == 1, "\(lines.count) title lines")
+        return lines[0]
+    }
+
+    @Test(arguments: [Identity.Tool.claude, .codex], [false, true])
+    func aNamesControlCharactersNeverReachTheWindowTitle(_ tool: Identity.Tool, _ isDefault: Bool) throws {
+        for (name, cleaned) in LaunchTests.namesWithCommands {
+            let h = try TestHome()
+            let r = try loginRig(tool, isDefault: isDefault, home: h, name: name)
+            var plain = r
+            plain.launch.name = cleaned
+            let text = try loginText(r)
+            let note = String(reflecting: name)
+
+            // The whole script is the script of the same account under the name without those characters, so
+            // every other line is as it was.
+            #expect(try text == loginText(plain), "\(note)")
+            let line = try titleLine(text)
+            #expect(line == "printf '\\033]0;%s · %s\\007' " + tool.appName.shellQuoted + " " + cleaned.shellQuoted, "\(note)")
+            #expect(!line.unicodeScalars.contains { $0.properties.generalCategory == .control }, "\(note)")
+            // A line break in the name adds no line: the script has the eight lines of any login.
+            #expect(text.components(separatedBy: "\n").count == 9 && text.hasSuffix("\n"), "\(note)")
+
+            // Run for real, the script prints the title with the cleaned name and nothing else, and the last
+            // check and the tool are handed the account exactly as before.
+            let o = try loginOutcome(file(text, "login.command", in: h), r)
+            #expect(o.status == 0, "\(note): \(o.output)")
+            #expect(o.output == title(tool, cleaned), "\(note)")
+            let asked = try only(r.gateStarts)
+            #expect(asked.words == ["pdctl", "login-gate"] + LoginGateCommand.arguments(r.launch.ref, cli: r.launch.cli, agreed: r.launch.agreed), "\(note)")
+            #expect(LoginGateCommand.parse(Array(asked.words.dropFirst()))?.ref == r.launch.ref, "\(note)")
+            #expect(asked.folder(tool) == r.folder, "\(note)")
+            let started = try only(r.toolStarts)
+            #expect(started.program == r.launch.cli.realPath, "\(note)")
+            #expect(started.words == [r.launch.argument], "\(note)")
+            #expect(started.folder(tool) == r.folder, "\(note)")
+        }
+    }
+
+    /// The name is in the title line and in no other: two accounts that differ only in their names get scripts
+    /// that differ only in that line, and what the last check is handed does not hold the name at all.
+    @Test(arguments: [Identity.Tool.claude, .codex], [false, true])
+    func theNameIsOnlyInTheWindowTitle(_ tool: Identity.Tool, _ isDefault: Bool) throws {
+        let h = try TestHome()
+        let r = try loginRig(tool, isDefault: isDefault, home: h, name: "Quite Another Name")
+        var other = r
+        other.launch.name = "Zebra"
+        let one = try loginText(r).components(separatedBy: "\n")
+        let two = try loginText(other).components(separatedBy: "\n")
+        try #require(one.count == two.count)
+        let differing = zip(one, two).filter { $0.0 != $0.1 }
+        #expect(differing.count == 1)
+        #expect(try differing.first?.0 == titleLine(loginText(r)))
+        #expect(one.filter { $0.contains("Quite Another Name") }.count == 1)
+        let gate = LoginGateCommand.arguments(r.launch.ref, cli: r.launch.cli, agreed: r.launch.agreed)
+        #expect(gate == LoginGateCommand.arguments(other.launch.ref, cli: other.launch.cli, agreed: other.launch.agreed))
+        #expect(!gate.contains { $0.contains("Quite Another Name") })
+    }
+
+    @Test func aNameWithoutControlCharactersIsLeftAsItIs() throws {
+        for name in ["Work", "It's Work", "Wörk · 2", "日本語 🙂", "a\u{00A0}b", "e\u{301}", "\u{200B}zero\u{2028}width", ""] {
+            #expect(Launcher.titleName(name) == name, "\(String(reflecting: name))")
+            #expect(Array(Launcher.titleName(name).unicodeScalars) == Array(name.unicodeScalars), "\(String(reflecting: name))")
+        }
+        // Every one of the sixty-five control characters goes, and nothing next to them does.
+        var all = "a"
+        for value in Array(UInt32(0)...0x1F) + Array(UInt32(0x7F)...0x9F) { all.unicodeScalars.append(try #require(Unicode.Scalar(value))) }
+        all += "z"
+        #expect(all.unicodeScalars.count == 67)
+        #expect(Launcher.titleName(all) == "az")
+        #expect(Launcher.titleName(" \u{20}~\u{A0}") == " \u{20}~\u{A0}", "the characters on either side of them stay")
+    }
+
+    /// A zero byte in the name still means no script at all: it is refused before the name is cleaned.
+    @Test func aZeroByteInTheNameStillRefusesTheLogin() throws {
+        let h = try TestHome()
+        let r = try loginRig(.claude, home: h)
+        for name in ["Wo\0rk", "\0", "Wo\u{1B}\0rk", "Work\0\u{07}"] {
+            var launch = r.launch
+            launch.name = name
+            #expect(Launcher.loginScript(launch, env: r.env, appProgram: r.program.path) == nil, "\(String(reflecting: name))")
+            #expect(throws: Launcher.loginNotPrepared) { _ = try Launcher.writeLoginCommandFile(launch, env: r.env, appProgram: r.program.path) }
+        }
+        #expect(try loginFiles(r).isEmpty)
+    }
+
+    // MARK: Opening a login's file
+
+    /// The names of the login files in the tmp folder.
+    func loginFiles(_ r: LoginRig) throws -> [String] {
+        guard FileOps.entryExists(r.env.tmpDir) else { return [] }
+        return try FileManager.default.contentsOfDirectory(atPath: r.env.tmpDir.path).filter { $0.hasPrefix("launch-") && $0.hasSuffix(".command") }
+    }
+
+    /// The program that opens the terminal is answered here, so nothing is opened. It says it failed: the call
+    /// throws what it said, and the file it was to open is gone.
+    @Test(arguments: [Identity.Tool.claude, .codex])
+    func aLoginsFileIsDeletedWhenTheTerminalCouldNotBeOpened(_ tool: Identity.Tool) throws {
+        let h = try TestHome()
+        let r = try loginRig(tool, home: h)
+        var asked: [[String]] = []
+        var thereWhileOpening: [Bool] = []
+        #expect(throws: PDError.cliFailed(command: "open -a Some Terminal", status: 1, stderr: "no such application")) {
+            _ = try Launcher.openLogin(r.launch, env: r.env, terminalApp: "Some Terminal", appProgram: r.program.path) { program, arguments in
+                asked.append([program] + arguments)
+                thereWhileOpening.append(arguments.last.map { FileOps.entryExists(URL(fileURLWithPath: $0)) } ?? false)
+                return ProcessResult(status: 1, stdout: "", stderr: "no such application")
+            }
+        }
+        try #require(asked.count == 1)
+        #expect(asked[0].count == 4 && Array(asked[0].prefix(3)) == ["/usr/bin/open", "-a", "Some Terminal"])
+        #expect(asked[0].last?.hasPrefix(r.env.tmpDir.path + "/launch-work-") == true)
+        #expect(thereWhileOpening == [true], "the file was written before the terminal was asked to open it")
+        #expect(try loginFiles(r).isEmpty, "the file was left behind")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: r.env.tmpDir.path).isEmpty)
+        try expectNothingStarted(r, "a terminal that could not be opened")
+
+        // A program that ran out of time has failed too, whatever status it is given.
+        #expect(throws: PDError.self) {
+            _ = try Launcher.openLogin(r.launch, env: r.env, terminalApp: "Some Terminal", appProgram: r.program.path) { _, _ in
+                ProcessResult(status: 0, stdout: "", stderr: "", timedOut: true)
+            }
+        }
+        #expect(try loginFiles(r).isEmpty, "the file was left behind")
+
+        // So has one that could not be run at all: its error goes on as it is, and the file goes first.
+        #expect(throws: PDError.io("cannot run it")) {
+            _ = try Launcher.openLogin(r.launch, env: r.env, terminalApp: "Some Terminal", appProgram: r.program.path) { _, _ in
+                throw PDError.io("cannot run it")
+            }
+        }
+        #expect(try loginFiles(r).isEmpty, "the file was left behind")
+        #expect(FileOps.entryExists(r.env.tmpDir), "only the file goes, not its folder")
+    }
+
+    @Test(arguments: [Identity.Tool.claude, .codex])
+    func aLoginsFileStaysForTheTerminalThatWasOpened(_ tool: Identity.Tool) throws {
+        let h = try TestHome()
+        let r = try loginRig(tool, home: h)
+        var asked: [[String]] = []
+        let file = try Launcher.openLogin(r.launch, env: r.env, terminalApp: "Some Terminal", appProgram: r.program.path) { program, arguments in
+            asked.append([program] + arguments)
+            return ProcessResult(status: 0, stdout: "", stderr: "")
+        }
+        #expect(asked == [["/usr/bin/open", "-a", "Some Terminal", file.path]])
+        #expect(try loginFiles(r) == [file.lastPathComponent])
+        #expect(file.deletingLastPathComponent().path == r.env.tmpDir.path)
+        #expect(try mode(file) == 0o700)
+        #expect(try String(contentsOf: file, encoding: .utf8) == loginText(r))
+        // Nothing ran it: the stand-in only answered.
+        try expectNothingStarted(r, "a terminal that was only asked for")
+    }
+
+    /// A login that cannot be prepared never reaches the program that opens the terminal.
+    @Test func aLoginThatCannotBePreparedOpensNothing() throws {
+        let h = try TestHome()
+        let r = try loginRig(.claude, home: h)
+        var launch = r.launch
+        launch.ref.tool = .antigravity
+        var asked = 0
+        #expect(throws: Launcher.loginNotPrepared) {
+            _ = try Launcher.openLogin(launch, env: r.env, terminalApp: "Some Terminal", appProgram: r.program.path) { _, _ in
+                asked += 1
+                return ProcessResult(status: 0, stdout: "", stderr: "")
+            }
+        }
+        #expect(asked == 0)
+        #expect(try loginFiles(r).isEmpty)
     }
 }
 

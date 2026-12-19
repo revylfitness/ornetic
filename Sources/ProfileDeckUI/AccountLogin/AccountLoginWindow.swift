@@ -44,9 +44,13 @@ public final class AccountLoginWindowHost {
         return made
     }
 
-    /// Shows a new login window. A window that is still up is taken away first, without a word to its `closed`.
+    /// Shows a new login window. A window that is still up stays until the new one is in its place, so that there
+    /// is no moment without a login window; then it is taken away, without a word to its `closed`.
     public func show(title: String, closed: @escaping @MainActor () -> Void) {
-        close()
+        // The window that is up has nothing more to say from here on. It is closed at the end.
+        let old = window
+        watcher?.closed = nil
+        old?.delegate = nil
         let made = makeWindow()
         // The inside goes in before the title, so that the title asked for is the one given last.
         if let inside = content?() { made.contentViewController = inside }
@@ -65,6 +69,7 @@ public final class AccountLoginWindowHost {
         watcher = watch
         window = made
         place(made)
+        if let old, old !== made { old.close() }
     }
 
     /// Takes the window away. Its `closed` does not run, because the person did not close it.

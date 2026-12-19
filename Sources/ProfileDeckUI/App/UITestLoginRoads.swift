@@ -312,7 +312,8 @@ extension UITest {
         }
 
         // The person closes the browser window, the tool still ends well, and Open Terminal on the end screen of
-        // an account that now has a login gets the warning instead of Terminal.
+        // an account that now has a login gets the warning instead of Terminal. The end screen stays up behind
+        // the warning, and Cancel on the warning leaves it there.
         r.rest()
         r.standIn.set { $0.evidence[slug] = LoginMade.nothing }
         if r.startAttempt(header, slug: slug, name: name, tool: .claude, "Log In once more") {
@@ -330,11 +331,17 @@ extension UITest {
                 h.check(r.browser.closedByProgram == closed, "a browser window the person had closed was closed again")
                 let mark = r.seen
                 r.pressInWindow(.terminal)
-                if r.expectWarning(.claudeHasLogin, name: name, "Open Terminal on the end screen of a finished login") {
+                if r.expectWarning(.claudeHasLogin, name: name, overEndScreen: true,
+                                   "Open Terminal on the end screen of a finished login") {
                     h.check(r.seen == mark, "something was started behind that warning: \(r.seen)")
                     h.press("login.sheet.button.cancel", inSheet: true)
                     r.expectNoWarning("Cancel on that warning")
-                    r.checkNothingStarted(since: mark, "Cancel on that warning")
+                    h.settle(2)
+                    h.check(r.seen == mark, "Cancel on that warning: something was started or handed over: \(r.seen), where it was \(mark)")
+                    if r.expectEnd(AccountLoginText.finished(.claude), state: .hasLogin, buttons: [.close, .terminal],
+                                   "Cancel on that warning") {
+                        r.closeEnd("Cancel on that warning")
+                    }
                 }
             }
         }
@@ -380,7 +387,7 @@ extension UITest {
             }
         }
 
-        // Open Terminal while the login runs: the login is stopped, no end screen comes, and Terminal follows.
+        // Open Terminal while the login runs: the login is stopped, Terminal follows, and no end screen is left.
         r.rest()
         r.standIn.set { $0.evidence[slug] = LoginMade.nothing }
         if r.startAttempt(row, slug: slug, name: name, tool: .codex, "Log In before Open Terminal") {
@@ -394,7 +401,7 @@ extension UITest {
             let now = r.seen
             h.check(now.stops == mark.stops + 1, "Open Terminal during a login stopped the tool \(now.stops - mark.stops) times")
             h.check(r.browser.closedByProgram == closed + 1, "Open Terminal during a login left the browser window open")
-            h.check(login.window == nil && r.windowNodes().isEmpty, "an end screen came after Open Terminal during a login")
+            h.check(login.window == nil && r.windowNodes().isEmpty, "an end screen was left after Open Terminal during a login")
             h.check(r.terminals == [LoginRig.terminal(slug)], "Open Terminal during a login handed over \(r.terminals)")
             h.check(now.starts == mark.starts && now.windows == mark.windows, "Open Terminal during a login started another login")
             r.checkMainWindowClear("Open Terminal during a login")
