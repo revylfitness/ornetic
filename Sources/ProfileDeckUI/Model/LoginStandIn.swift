@@ -5,7 +5,8 @@ import DeckPresenter
 /// The login's parts for demo data and the UI test program.
 ///
 /// Nothing here starts a process, opens a browser, asks the Keychain, makes a lock file or reads the app's data
-/// folder. Every answer comes from the values below and from what the model's last load found. `set` changes the
+/// folder. Every answer comes from the values below and from what the model's last load found; the switch in
+/// Settings alone is, unless a value below says otherwise, the one the model has saved. `set` changes the
 /// values, and each answer is looked up at the moment it is asked for. The one exception is the list of what works
 /// inside Ornetic, which the parts take once, when they are built.
 public final class LoginStandIn: @unchecked Sendable {   // every stored value is touched only while holding `guardian`
@@ -14,8 +15,9 @@ public final class LoginStandIn: @unchecked Sendable {   // every stored value i
         /// What the login check finds, per account. An account that is not named here is answered from the last
         /// load: one whose row offers Log In has no login, and every other one has a login.
         public var evidence: [String: AccountLoginProbe.Evidence] = [:]
-        /// The switch in Settings.
-        public var switchOn = false
+        /// The switch in Settings. Nil gives what the model's saved settings say, so demo data follows the switch
+        /// the person sees. A test that needs one answer whatever is saved gives it here.
+        public var switchOn: Bool?
         /// What works inside Ornetic. The parts take this once, when they are built.
         public var capabilities: AccountLoginCapabilities = .none
         /// What this Mac is like.
@@ -93,8 +95,10 @@ public final class LoginStandIn: @unchecked Sendable {   // every stored value i
     }
 
     /// The coordinator's parts. Work that would wait elsewhere runs at once, where it is asked for, so a press has
-    /// been dealt with by the time it returns. The four things only the app can do are handed in.
-    func parts(showWindow: @escaping @MainActor (String, @escaping @MainActor () -> Void) -> Void,
+    /// been dealt with by the time it returns. The four things only the app can do are handed in, and so is the
+    /// saved setting of the switch, which is asked for each time the answers leave the switch open.
+    func parts(savedSwitch: @escaping @MainActor () -> Bool,
+               showWindow: @escaping @MainActor (String, @escaping @MainActor () -> Void) -> Void,
                closeWindow: @escaping @MainActor () -> Void,
                openTerminal: @escaping @MainActor (AccountLoginTerminal) -> Void,
                showRefusal: @escaping @MainActor (String) -> Void) -> AccountLoginDeps {
@@ -112,7 +116,7 @@ public final class LoginStandIn: @unchecked Sendable {   // every stored value i
         parts.reading = { self.reading($0) }
         parts.cli = { _ in self.answers.cli }
         parts.cliUnchanged = { _, _ in self.answers.cliUnchanged }
-        parts.switchOn = { self.answers.switchOn }
+        parts.switchOn = { self.answers.switchOn ?? savedSwitch() }
         parts.machine = { self.answers.machine }
         parts.capabilities = answers.capabilities
         parts.openRelay = { current, result in self.answers.openRelay?(current, result) }

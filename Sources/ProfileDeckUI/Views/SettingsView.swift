@@ -18,6 +18,14 @@ public struct SettingsView: View {
     }
 }
 
+/// One line under the switch for logging in inside Ornetic.
+struct InAppLoginLine: Identifiable, Equatable {
+    var tool: Identity.Tool
+    var text: String
+    /// The accessibility identifier, which also tells the lines apart.
+    var id: String
+}
+
 struct GeneralSettings: View {
     @Environment(AppModel.self) private var model
     @State private var s = AppSettings()
@@ -29,6 +37,21 @@ struct GeneralSettings: View {
         identities.contains { $0.tool == tool && Launcher.shimState($0, env: model.env) == .installed }
     }
     var hasCodex: Bool { identities.contains(where: \.isCodex) }
+
+    /// The lines under the switch for logging in inside Ornetic: one for Claude Code, and one for Codex where
+    /// Codex is on this Mac. Each says whether a first login can run inside Ornetic with the tool as it is
+    /// installed. While the switch is off there are none, because the switch alone would make each line say the
+    /// installed version can't do it, and that would not be true.
+    nonisolated static func inAppLoginLines(switchOn: Bool, hasCodex: Bool,
+                                            available: (Identity.Tool) -> Bool) -> [InAppLoginLine] {
+        guard switchOn else { return [] }
+        let tools: [Identity.Tool] = hasCodex ? [.claude, .codex] : [.claude]
+        return tools.map { tool in
+            InAppLoginLine(tool: tool,
+                           text: available(tool) ? AccountLoginText.available(tool) : AccountLoginText.notAvailable(tool),
+                           id: tool == .codex ? "settings.inAppLogin.codex" : "settings.inAppLogin.claude")
+        }
+    }
 
     var body: some View {
         Form {
@@ -43,6 +66,15 @@ struct GeneralSettings: View {
                     .font(.body.monospaced())
                 if model.env.claudePath == nil {
                     Text("Claude Code wasn't found. Enter where it's installed.").font(.caption).foregroundStyle(.orange)
+                }
+            }
+            // The switch only chooses the road a first login takes. What a Log In press does is still decided at
+            // the press.
+            Section {
+                Toggle(AccountLoginText.settingsSwitch, isOn: $s.inAppLogin).accessibilityIdentifier("settings.inAppLogin")
+                ForEach(Self.inAppLoginLines(switchOn: s.inAppLogin, hasCodex: hasCodex,
+                                             available: { model.login.available($0) })) { line in
+                    Text(line.text).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier(line.id)
                 }
             }
             Section {
@@ -64,13 +96,18 @@ struct GeneralSettings: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear { if !loaded { s = model.input?.settings ?? AppSettings.load(model.env); loaded = true } }
+        .onAppear {
+            if !loaded { s = model.input?.settings ?? AppSettings.load(model.env); loaded = true }
+            // What works inside Ornetic can have changed since it was last worked out, so it is asked again
+            // each time this is shown.
+            model.login.refreshAvailability()
+        }
         // macOS's own answers can change in System Settings while this is open.
         .task { await model.readSystemStates() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await model.readSystemStates() }
         }
-        .onChange(of: s) { _, new in if loaded { model.saveSettings(new) } }
+        .onChange(of: s) { _, new in if loaded { model.saveShownSettings(new) } }
     }
 
     func setCommands(_ on: Bool, tool: Identity.Tool) {

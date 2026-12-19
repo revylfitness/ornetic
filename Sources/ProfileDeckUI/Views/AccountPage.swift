@@ -360,6 +360,8 @@ struct NewAccountSheet: View {
     @State private var working = false
     @State private var useShared = true
     @State private var tool: Identity.Tool = .claude
+    /// "Log In Now" is on until the person turns it off. It counts only while its checkbox is drawn.
+    @State private var logInNow = true
 
     var body: some View {
         SheetFrame(title: "New Account", error: error, width: 420, fits: true) {
@@ -382,6 +384,11 @@ struct NewAccountSheet: View {
             }
             Toggle("Use Shared Setup", isOn: $useShared).toggleStyle(.checkbox)
                 .accessibilityIdentifier("newAccount.shared")
+            // Drawn only while the chosen app's login can run inside Ornetic. Until that is known, it is not.
+            if model.login.available(tool) {
+                Toggle(AccountLoginText.logInNow, isOn: $logInNow).toggleStyle(.checkbox)
+                    .accessibilityIdentifier("newAccount.logInNow")
+            }
             Text(Presenter.newAccountText(tool: tool, useShared: useShared))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("newAccount.text")
@@ -400,14 +407,26 @@ struct NewAccountSheet: View {
                 .disabled(!AppModel.isNamed(name) || working)
                 .accessibilityIdentifier("newAccount.create")
         }
+        // What works inside Ornetic is asked again each time the sheet is put up.
+        .onAppear { model.login.refreshAvailability() }
     }
 
+    /// Makes the account and closes the sheet. "Log In Now" goes by the checkbox as it was when Create was
+    /// pressed, and the model runs it once the sheet has gone. Cancel and "Use an existing folder…" never ask for it.
     func create() {
         guard AppModel.isNamed(name), !working else { return }
         working = true
+        let chosen = tool
+        let shown = model.login.available(chosen)
+        let on = logInNow
+        let mark = model.mainSheetMark
         Task {
             defer { working = false }
-            do { try await model.createAccount(name: name, useShared: useShared, tool: tool); dismiss() } catch { self.error = Copy.scrub(error.localizedDescription) }
+            do {
+                let made = try await model.createAccount(name: name, useShared: useShared, tool: chosen)
+                model.logInNowWhenSheetHasGone(shown: shown, on: on, made: made, mark: mark)
+                dismiss()
+            } catch { self.error = Copy.scrub(error.localizedDescription) }
         }
     }
 }

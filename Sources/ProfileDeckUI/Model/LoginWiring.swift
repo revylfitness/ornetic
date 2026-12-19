@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import ProfileKit
 import DeckPresenter
 
@@ -16,6 +17,34 @@ struct LoginWiring {
     var attemptName: String?
     /// Asks for the login lock for Remove Account, without waiting. Until parts are attached it is never given.
     var removalLock: @Sendable () -> AccountLoginTake = { .failed }
+    /// What has nothing to do with the parts. It stays when new parts are attached.
+    var lasting = Lasting()
+
+    /// What the model keeps about the main window for the login.
+    struct Lasting {
+        /// Brings the main window to the front. The app gives it. Tests and the UI test program give none, so
+        /// nothing they do can bring a window forward.
+        var bringMainForward: (@MainActor () -> Void)?
+        /// How many times the main window's sheet has changed. It tells one opening of a sheet from the next.
+        var sheetChanges = 0
+        /// The new account "Log In Now" was asked for. It is kept until the New Account sheet has gone.
+        var logInNow: AccountRef?
+        /// What a login had to say while one of the main window's sheets was open. It is shown when that sheet
+        /// has gone.
+        var heldMessage: String?
+    }
+}
+
+/// When "Log In Now" from the New Account sheet runs.
+public enum LogInNowRule {
+    /// The account to log in to once the sheet has gone, or nil for none. It takes all of these: the checkbox was
+    /// drawn, it was on, the account was really made, a reference came back for it, and the sheet Create was
+    /// pressed in is still the one that is open.
+    public static func reference(shown: Bool, on: Bool, applied: Bool, made: AccountRef?,
+                                 sheetStillOpen: Bool) -> AccountRef? {
+        guard shown, on, applied, sheetStillOpen else { return nil }
+        return made
+    }
 }
 
 extension AppModel {
@@ -23,7 +52,7 @@ extension AppModel {
     /// says so.
     func refusingLoginParts() -> AccountLoginDeps {
         var parts = AccountLoginDeps.refusing
-        parts.showRefusal = { [weak self] in self?.show(message: $0) }
+        parts.showRefusal = { [weak self] in self?.showLogin(message: $0) }
         return parts
     }
 
@@ -44,6 +73,7 @@ extension AppModel {
         }
         var wiring = LoginWiring()
         wiring.parts = parts
+        wiring.lasting = loginWiring.lasting
         let made: AccountLoginDeps
         switch parts {
         case .refusing:
@@ -55,13 +85,15 @@ extension AppModel {
             wiring.host = host
             wiring.removalLock = { standIn.removalTake() }
             made = standIn.parts(
+                // Demo data follows the switch in Settings. With no settings to ask, the switch counts as off.
+                savedSwitch: { [weak self] in self?.input?.settings.inAppLogin ?? false },
                 showWindow: { [weak self] title, closed in
                     self?.noteLoginWindow()
                     host?.show(title: title, closed: closed)
                 },
                 closeWindow: { host?.close() },
                 openTerminal: { [weak self] in self?.openLoginTerminal($0) },
-                showRefusal: { [weak self] in self?.show(message: $0) })
+                showRefusal: { [weak self] in self?.showLogin(message: $0) })
         case .live:
             let shown = host ?? AccountLoginWindowHost()
             wiring.host = shown
@@ -75,12 +107,13 @@ extension AppModel {
                 closeWindow: { shown.close() },
                 anchor: { shown.window },
                 openTerminal: { [weak self] in self?.openLoginTerminal($0) },
-                showRefusal: { [weak self] in self?.show(message: $0) }))
+                showRefusal: { [weak self] in self?.showLogin(message: $0) }))
         }
         // The window draws the coordinator the model has at the moment the window is put up.
         wiring.host?.content = { [weak self] in self.map { AccountLoginWindowHost.controller(for: $0.login) } }
         loginWiring = wiring
         login = AccountLoginCoordinator(made)
+        followLoginSheet(of: login)
         tellStandIn()
         return parts
     }
@@ -126,14 +159,112 @@ extension AppModel {
                 guard let i = identity(ref.slug), i.isAntigravity, i.tool == ref.tool, i.isDefault == ref.isDefault,
                       loginReferences[ref.slug] == ref
                 else {
-                    show(message: AccountLoginText.failure(.accountChanged, tool: ref.tool, account: name))
+                    showLogin(message: AccountLoginText.failure(.accountChanged, tool: ref.tool, account: name))
                     return
                 }
                 try actions.logIn(i, env: env, terminal: terminal)
             }
         } catch {
-            show(error)
+            showLogin(message: Copy.scrub(error.localizedDescription))
         }
+    }
+
+    // MARK: What a login shows on the main window
+
+    /// Brings the main window to the front. The app gives it once, and it stays when new parts are attached. With
+    /// none, nothing is brought forward.
+    public var bringMainWindowForward: (@MainActor () -> Void)? {
+        get { loginWiring.lasting.bringMainForward }
+        set { loginWiring.lasting.bringMainForward = newValue }
+    }
+
+    /// Says what a login has to say. With no sheet open on the main window it is an alert there at once. While
+    /// one of the model's sheets is open no alert can go up, so the sentence is kept and becomes an alert when that
+    /// sheet has gone. Either way the main window is brought forward, because the press may have come from the
+    /// menu bar or the Dock, where no window shows the answer.
+    func showLogin(message text: String) {
+        show(message: text)
+        if sheet != nil {
+            loginWiring.lasting.heldMessage = text
+        } else if alert != text {
+            // A change from the menu is running with no window, and the model keeps what goes wrong for the
+            // menu's own line. A login is not that change, so its answer is an alert like any other.
+            alert = text
+        }
+        loginWiring.lasting.bringMainForward?()
+    }
+
+    /// Watches one coordinator's warning sheet for as long as the model uses that coordinator. Each time the sheet
+    /// has changed and one is up, the main window is brought forward, so a warning asked for from the menu bar or
+    /// the Dock is seen at once. The look happens a moment after the change, so a sheet that was put up and taken
+    /// away again in one go brings nothing forward.
+    private func followLoginSheet(of watched: AccountLoginCoordinator) {
+        withObservationTracking { _ = watched.sheet } onChange: { [weak self, weak watched] in
+            Task { @MainActor in
+                guard let self, let watched, self.login === watched else { return }
+                if watched.sheet != nil { self.loginWiring.lasting.bringMainForward?() }
+                self.followLoginSheet(of: watched)
+            }
+        }
+    }
+
+    /// Whether the main window already shows something of the model's: one of its sheets, its alert or its
+    /// question.
+    public var mainWindowBusy: Bool { sheet != nil || alert != nil || ask != nil }
+
+    /// The warning the main window shows now. A warning that came while something else is up there waits, so
+    /// nothing in an open sheet is taken away, and it is shown when the main window is free again.
+    public var shownLoginSheet: AccountLoginSheet? {
+        AccountLoginSheetView.presented(login.sheet, mainWindowBusy: mainWindowBusy)
+    }
+
+    /// The warning sheet went away without one of its buttons being pressed. That counts as Cancel. A warning
+    /// that is only waiting was not answered by anybody, so it stays.
+    public func loginSheetDismissed() {
+        if shownLoginSheet != nil { login.cancelSheet() }
+    }
+
+    // MARK: Log In Now
+
+    /// A mark for the main window's sheet as it is now. It changes each time that sheet does.
+    public var mainSheetMark: Int { loginWiring.lasting.sheetChanges }
+
+    /// Create was pressed in the New Account sheet and the model has answered. `shown` and `on` are the checkbox
+    /// as it was at the press, `made` is what creating the account gave back, and `mark` is the sheet's mark from
+    /// the press. When the rule gives an account, it is remembered here and logged in to once the sheet has gone.
+    /// A sheet that was closed, or closed and opened again, while the account was being made remembers nothing.
+    public func logInNowWhenSheetHasGone(shown: Bool, on: Bool, made: (reference: AccountRef?, applied: Bool),
+                                         mark: Int) {
+        loginWiring.lasting.logInNow = LogInNowRule.reference(
+            shown: shown, on: on, applied: made.applied, made: made.reference,
+            sheetStillOpen: sheet == .newAccount && mark == loginWiring.lasting.sheetChanges)
+    }
+
+    /// The main window's sheet was given a value. When that changed it, a remembered "Log In Now" is taken out, so
+    /// it can run once at most, and it runs only when no sheet is left. A sentence a login kept back while the
+    /// sheet was open is shown first. Because the sheet has gone by then, whatever this login has to say is an
+    /// alert over the main window.
+    func mainSheetChanged(from before: Sheet?) {
+        guard sheet != before else { return }
+        loginWiring.lasting.sheetChanges &+= 1
+        let wanted = loginWiring.lasting.logInNow
+        loginWiring.lasting.logInNow = nil
+        guard sheet == nil else { return }
+        if let text = loginWiring.lasting.heldMessage {
+            loginWiring.lasting.heldMessage = nil
+            show(message: text)
+        }
+        if let wanted { logIn(wanted.slug, reference: wanted, press: .logInNow) }
+    }
+
+    // MARK: Settings
+
+    /// Saves what the Settings window shows. When the switch for logging in inside Ornetic has moved, what works
+    /// inside Ornetic is worked out again after the save, so the lines under the switch are about the saved value.
+    public func saveShownSettings(_ new: AppSettings) {
+        let before = input?.settings.inAppLogin
+        saveSettings(new)
+        if before != new.inAppLogin { login.refreshAvailability() }
     }
 
     /// Makes a reference for every account of a load. It reads the saved list of accounts once, strictly, and

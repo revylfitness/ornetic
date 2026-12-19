@@ -33,6 +33,11 @@ public struct HomeView: View {
             .environment(model)
             .onDisappear { model.clearError() }
         }
+        // The warning a Log In press can get. Only the coordinator's warning says whether it is up, and a sheet
+        // that goes away by anything but its own buttons counts as Cancel.
+        .sheet(item: Binding(get: { model.shownLoginSheet }, set: { if $0 == nil { model.loginSheetDismissed() } })) { shown in
+            AccountLoginSheetView(shown, coordinator: model.login)
+        }
         .alert(model.alert ?? "", isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } })) {
             Button("OK") { model.alert = nil }
         }

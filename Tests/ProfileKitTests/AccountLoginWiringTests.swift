@@ -434,17 +434,19 @@ func staleCopy(_ r: AccountRef) -> AccountRef {
     }
 
     @Test func theStandInsSwitchIsOffUntilToldOtherwise() throws {
-        // Everything an in-app login needs is there, and the switch is left alone: Terminal opens.
+        // Everything an in-app login needs is there and the saved setting is on, and the stand-in was told its
+        // switch is off: Terminal opens.
         let host = offScreenLoginHost()
         let rig = try WiringRig(host: host) { standIn in
             standIn.set {
+                $0.switchOn = false
                 $0.capabilities = .builtIn
                 $0.machine = CoordParts.machine
                 $0.cli = CoordParts().cliNow(.claude)
             }
         }
         defer { rig.cleanUp() }
-        #expect(!rig.standIn.answers.switchOn)
+        #expect(rig.standIn.answers.switchOn == false)
         let slug = "2-api"
         rig.m.logIn(slug, reference: try rig.reference(slug))
         #expect(rig.log == ["login \(slug)"])

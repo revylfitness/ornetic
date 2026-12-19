@@ -93,6 +93,19 @@ final class AppWindows {
         recheck { _ in }
     }
 
+    /// Brings another window of the app's to the front, centred and ready to type into, in the same order as the
+    /// main window: the Dock icon, the app, then the window. A press in the menu bar's menu leaves the app in the
+    /// background, where a window that is only ordered to the front opens behind other apps' windows and takes
+    /// no keys.
+    func showInFront(_ window: NSWindow) {
+        opening()
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        update()
+        // A window that was closed in the meantime stays closed.
+        recheck { [weak window] _ in if let window, window.isVisible { window.makeKeyAndOrderFront(nil) } }
+    }
+
     /// The order that works (C6): the Dock icon first, then bring the app forward, then the window.
     private func opening() {
         openingUntil = Date().addingTimeInterval(1)

@@ -106,7 +106,7 @@ public final class AppModel {
     public var env: PDEnvironment { deps.env }
 
     public internal(set) var input: DeckInput?
-    public var sheet: Sheet? { didSet { rescanIfPending(); pushAutoBusy() } }
+    public var sheet: Sheet? { didSet { rescanIfPending(); pushAutoBusy(); mainSheetChanged(from: oldValue) } }
     public var settingsTab: SettingsTab = .general
     public internal(set) var busy = false {
         didSet {

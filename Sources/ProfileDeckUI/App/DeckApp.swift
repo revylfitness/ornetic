@@ -21,9 +21,12 @@ public struct DeckApp: App {
         if available { deps.probes = AppWindows.shared.sessionGate.wrap(deps.probes) }
         let m = AppModel(deps: deps, actions: actions)
         // Demo data gets the stand-in login parts, real data the real ones. A Debug build that meant to show the
-        // demo and ended up on real data refuses every login.
+        // demo and ended up on real data refuses every login. The login window comes forward the way the main
+        // window does, so it is in front even when the press came from the menu bar's menu.
         m.attachLogin(LoginPartsRule.parts(isDemo: deps.isDemo, debugBuild: MenuBarGate.debugBuild, environment: environment),
-                      host: AccountLoginWindowHost())
+                      host: AccountLoginWindowHost(place: { AppWindows.shared.showInFront($0) }))
+        // A warning or a refusal for a Log In from the menu bar or the Dock is shown over the main window.
+        m.bringMainWindowForward = { AppWindows.shared.showMain() }
         m.keepsKnownAccounts = true
         m.windowInFront = { AppWindows.shared.windowInFront }
         m.menuBarAvailable = available
