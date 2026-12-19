@@ -230,6 +230,9 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public var showInMenuBar: Bool = true
     /// Settings ▸ General ▸ "Notify me about changes made outside Ornetic". Only while in the menu bar.
     public var notifyOutside: Bool = true
+    /// Settings ▸ General ▸ "Log in inside Ornetic". On by default, and on when the file doesn't say. It chooses
+    /// only where a first login happens: in Ornetic's own window, or in Terminal as before.
+    public var inAppLogin: Bool = true
 
     public init() {}
 
@@ -263,5 +266,6 @@ public struct AppSettings: Codable, Sendable, Equatable {
         keptSeparate = try c.decodeIfPresent([String].self, forKey: .keptSeparate) ?? []
         showInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showInMenuBar) ?? true
         notifyOutside = try c.decodeIfPresent(Bool.self, forKey: .notifyOutside) ?? true
+        inAppLogin = try c.decodeIfPresent(Bool.self, forKey: .inAppLogin) ?? true
     }
 }

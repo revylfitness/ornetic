@@ -516,3 +516,36 @@ guard_sources_no_links() {
   print -r -- "$hit"
   return 1
 }
+
+# The system's private login window is opened in one place: SystemAuthSession.swift. No other file under
+# Sources may name the framework that brings it (AuthenticationServices) or the session itself (every name
+# that holds WebAuthentication, the system's ASWebAuthenticationSession and SwiftUI's shorter one among
+# them), in any letter case, comments included. So the address a login is shown on reaches the system's
+# window through one file that can be read whole. The first search lists every file that holds such a name
+# and the second drops the one file allowed to, by its whole path; those left are listed.
+guard_login_session_file() {
+  local hit rc
+  hit=$(grep -rliE -- 'AuthenticationServices|WebAuthentication' Sources 2>&1); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  hit=$(print -r -- "$hit" | grep -vxF -- 'Sources/ProfileDeckUI/AccountLogin/SystemAuthSession.swift'); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  [[ -z "$hit" ]] && return 0
+  print -r -- "$hit"
+  return 1
+}
+
+# Ornetic shows no web page inside a window of its own. A login page is shown by the system's private login
+# window or by the browser, never by a web view that Ornetic could read from or run a script in. So nothing
+# under Sources may name the framework that brings web views or a type of it: a word that starts with WebKit
+# or with WKWeb (WKWebView, WKWebViewConfiguration and WKWebsiteDataStore among them, with or without an
+# underscore before it), or the word WebView by itself, which is SwiftUI's own. Comments are searched too.
+# Letter case counts, and a letter or a number before the word makes it another word: "AppleWebKit" in a
+# browser's description of itself and a variable named webView are not web views.
+guard_no_web_view() {
+  local hit rc
+  hit=$(grep -rnE -- '(^|[^[:alnum:]])(WebKit|WKWeb)|(^|[^[:alnum:]_])WebView([^[:alnum:]_]|$)' Sources 2>&1); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  [[ -z "$hit" ]] && return 0
+  print -r -- "$hit"
+  return 1
+}

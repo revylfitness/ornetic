@@ -126,11 +126,15 @@ step "login pieces stay in their own files"
 # open a link only in the file that builds a login's environment, and the call that starts a login's tool
 # only in the login's runner. No file of the login, and none of the program that passes its link on, names
 # the clipboard. These searches read the files under Sources and follow no link, so nothing there is one.
+# The system's private login window is named only in the one file that opens it, and no file names a web
+# view, so a login page is never shown in a window that Ornetic could read from.
 out=$(guard_login_lock_name) || { print -r -- "$out"; failed+=("login lock name"); }
 out=$(guard_login_browser_name) || { print -r -- "$out"; failed+=("login link variable"); }
 out=$(guard_login_stream_call) || { print -r -- "$out"; failed+=("login start call"); }
 out=$(guard_login_no_clipboard) || { print -r -- "$out"; failed+=("login clipboard"); }
 out=$(guard_sources_no_links) || { print -r -- "$out"; failed+=("links under Sources"); }
+out=$(guard_login_session_file) || { print -r -- "$out"; failed+=("login session file"); }
+out=$(guard_no_web_view) || { print -r -- "$out"; failed+=("web view"); }
 
 step "guards catch a seeded line"
 # Each guard in scripts/guards.zsh must fail on a throwaway copy of Sources with one forbidden line added.

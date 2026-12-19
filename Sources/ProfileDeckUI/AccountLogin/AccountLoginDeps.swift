@@ -15,7 +15,7 @@ public struct AccountLoginTimer: Sendable {
 
 /// The browser window of one login, once macOS has shown it.
 public struct AccountLoginBrowser: Sendable {
-    /// Closes the window. Stands for `ASWebAuthenticationSession.cancel()`.
+    /// Closes the window. Stands for cancelling the system's login session.
     public var close: @MainActor () -> Void
 
     public init(close: @escaping @MainActor () -> Void) {
@@ -148,7 +148,7 @@ public struct AccountLoginDeps: Sendable {
     public var openRelay: AccountLoginRelay.Opener
     /// Shows the browser window on an address. Nil when macOS could not show it. The second value is called once
     /// if the person closes the window, or macOS ends it, after it appeared. Stands for creating an
-    /// `ASWebAuthenticationSession`, whose `start()` answers false when nothing was shown and whose completion
+    /// instance of the system login session, whose `start()` answers false when nothing was shown and whose completion
     /// means the window is gone.
     public var openBrowser: @MainActor (URL, @escaping @MainActor () -> Void) -> AccountLoginBrowser?
     /// Shows the login window with a title. The second value is called when the person closes that window

@@ -657,7 +657,67 @@ failing $g find 1
 missing $g Sources
 clean $g
 
-for g in guard_login_argument guard_launcher_quoting guard_login_no_logging guard_login_lock_name guard_login_browser_name guard_login_stream_call guard_login_no_clipboard guard_sources_no_links; do
+g=guard_login_session_file
+own=Sources/ProfileDeckUI/AccountLogin/SystemAuthSession.swift
+bring='import AuthenticationServices'
+open='let session = ASWebAuthenticationSession(url: address, callback: .customScheme("seeded")) { _, _ in }'
+clean $g
+seeded $g "the framework brought into another file" $other "$bring"
+seeded $g "the session opened in another file" Sources/ProfileDeckUI/Model/Seeded.swift "$open"
+seeded $g "the session named in a comment in another file" Sources/DeckPresenter/Seeded.swift '// An ASWebAuthenticationSession could be opened from here.'
+seeded $g "the framework named in a comment in another file" $other '// AuthenticationServices would be needed for that.'
+seeded $g "the framework in a new file of the login's own folder" $folder "$bring"
+seeded $g "the session's helper in another file of the login" Sources/ProfileDeckUI/AccountLogin/AccountLoginLive.swift \
+  'extension Seeded: ASWebAuthenticationPresentationContextProviding {}'
+seeded $g "SwiftUI's own name for the session" Sources/ProfileDeckUI/Views/Seeded.swift '    @Environment(\.webAuthenticationSession) private var session'
+seeded $g "the framework under a name in small letters" $other '// authenticationservices, in small letters.'
+seeded $g "the framework in the relay program" Sources/OrneticLinkRelay/Seeded.swift "$bring"
+seeded $g "the framework in a file of the same name in another folder" Sources/ProfileDeckUI/Model/SystemAuthSession.swift "$bring"
+seeded $g "a line elsewhere that also names the session's own file" $other "// $own: $bring"
+seeded $g "the framework in a file whose longer name starts like its own file's" ${own}.orig "$bring"
+seeded $g "the framework in a folder whose name starts like its own file's" "${own}:more/Seeded.swift" "$bring"
+rmdir -- "$root/${own}:more" || bad+=("could not remove the folder named like the session's file")
+seeded $g "the framework in a file that is not Swift" Sources/ProfileDeckUI/AccountLogin/seeded.h '#import <AuthenticationServices/AuthenticationServices.h>'
+says $g "the other file is the one listed" "$other" $other "$bring"
+harmless $g "the session and its framework once more in their own file" $own '// ASWebAuthenticationSession and AuthenticationServices, once more.'
+harmless $g "names that only look like the session's" $other \
+  '// SystemAuthSession.open, SystemAuthSessionTests, AuthenticationService, Authentication Services, WebAuthn and a web authentication are other things.'
+failing $g grep 1
+failing $g grep 2
+failing $g grep 2 $other "$bring"
+missing $g Sources
+clean $g
+
+g=guard_no_web_view
+views=Sources/ProfileDeckUI/Views/Seeded.swift
+clean $g
+seeded $g "the web view framework brought into a file" $other 'import WebKit'
+seeded $g "a web view made in a view" $views 'let page = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())'
+seeded $g "SwiftUI's web view in a view" $views '        WebView(url: address)'
+seeded $g "a web view named only in a comment" Sources/DeckPresenter/Seeded.swift '// A WKWebView could show the page from here.'
+seeded $g "the framework named only in a comment" $other '// WebKit would be needed for that.'
+seeded $g "SwiftUI's web view named only in a comment" $views '// A WebView would show the page here.'
+seeded $g "SwiftUI's web view as the last word of a line" $other '    let shown: WebView'
+seeded $g "SwiftUI's web view as the first word of a line" $other 'WebView(page)'
+seeded $g "the framework brought in with SwiftUI's part of it" $views 'import _WebKit_SwiftUI'
+seeded $g "one type of the framework brought in" $other 'import class WebKit.WKWebView'
+seeded $g "the framework asked for by a check" $other '#if canImport(WebKit)'
+seeded $g "the older framework" $other 'import WebKitLegacy'
+seeded $g "the store of a web view's cookies" $other 'let store = WKWebsiteDataStore.nonPersistent()'
+seeded $g "a web view found by its name in text" $other 'let kind: AnyClass? = NSClassFromString("WKWebView")'
+seeded $g "a web view in a new file of the login's folder" $folder 'let page = WKWebView()'
+seeded $g "the framework in the file that opens the system's login window" Sources/ProfileDeckUI/AccountLogin/SystemAuthSession.swift 'import WebKit'
+seeded $g "the framework in the relay program" Sources/OrneticLinkRelay/Seeded.swift 'import WebKit'
+seeded $g "the framework in a file that is not Swift" Sources/CGatewayCodec/include/seeded.h '#import <WebKit/WebKit.h>'
+says $g "the line is shown with its file and its number" "$other:1:import WebKit" $other 'import WebKit'
+harmless $g "words that only look like a web view's" $other \
+  $'let agent = "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 (KHTML, like Gecko)"\nlet webView = 1\nstruct PreviewWebViewless {}\nstruct CobwebView {}\n// A web view, a webview, -webkit-box, webkit, WebViewModel, MyWKWebThing and SystemAuthSession are other words.'
+failing $g grep 1
+failing $g grep 1 $other 'import WebKit'
+missing $g Sources
+clean $g
+
+for g in guard_login_argument guard_launcher_quoting guard_login_no_logging guard_login_lock_name guard_login_browser_name guard_login_stream_call guard_login_no_clipboard guard_sources_no_links guard_login_session_file guard_no_web_view; do
   print -r -- "$g: passes when clean, caught ${caught[$g]:-0} seeded cases, passed ${passed[$g]:-0} harmless ones"
 done
 if (( ${#bad} )); then print -rl -- "${bad[@]}"; exit 1; fi

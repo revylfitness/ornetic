@@ -15,14 +15,18 @@ public enum AccountLoginRunner {
         public let pid: pid_t
         /// The tool's process group. The tool leads it, so the number is the same.
         public let group: pid_t
+        /// When the tool's process started, exactly as the saved record of the tool has it: microseconds since
+        /// 1970, from the process table. It is that record's value, not a second reading.
+        public let started: UInt64
         /// Stops the tool and everything in its group, and waits until that is done. True when the tool has
         /// ended and its group is confirmed empty. It may be called again, and after the tool ended by itself.
         /// The record of the tool stays where it is: whoever stops the tool decides what becomes of it.
         public let stop: @Sendable () -> Bool
 
-        public init(pid: pid_t, group: pid_t, stop: @escaping @Sendable () -> Bool) {
+        public init(pid: pid_t, group: pid_t, started: UInt64, stop: @escaping @Sendable () -> Bool) {
             self.pid = pid
             self.group = group
+            self.started = started
             self.stop = stop
         }
     }
@@ -214,7 +218,7 @@ public enum AccountLoginRunner {
         guard mayResume() else { return .failure(undone(.calledOff, paused, gate, holding: held, deps)) }
         guard paused.resume() else { return .failure(undone(.resume, paused, gate, holding: held, deps)) }
         gate.settle(started: true)
-        return .success(Started(pid: paused.pid, group: paused.group, stop: paused.stop))
+        return .success(Started(pid: paused.pid, group: paused.group, started: record.startTime, stop: paused.stop))
     }
 
     /// The fixed arguments for a tool, or nil for a tool that has no login inside Ornetic.

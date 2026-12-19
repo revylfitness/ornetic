@@ -486,6 +486,7 @@ import Testing
         #expect(record.tool == tool)
         #expect(record.pid == started.pid)
         #expect(record.group == started.group)
+        #expect(record.startTime == started.started)
         #expect(Lock.ProcessStart.at(record.startTime) == Lock.tableStart(started.pid))
         #expect(record.bootTime == Lock.liveBoot()?.mark)
         // Only now does the child run, and it is the very process the record names.
@@ -518,6 +519,7 @@ import Testing
         #expect(states.get()["resume"] == expected)
         #expect(started.pid == Fake.pid)
         #expect(started.group == Fake.pid)
+        #expect(started.started == Fake.start)
 
         // The handle's stop is the tool's own stop, with its answer as it is, and the record stays through it.
         #expect(started.stop())
@@ -527,6 +529,27 @@ import Testing
         #expect(fake.events == ["launch", "asked", "resume", "stop", "stop"])
         #expect(Lock.readRecord(deps) == expected)
         #expect(run.ends.get().isEmpty)
+    }
+
+    @Test func theStartTimeHandedBackIsTheOneInTheSavedRecord() throws {
+        let stage = try Stage()
+        defer { stage.finish() }
+        let fake = Fake()
+        // The process table gives a later time each time it is asked, so a second reading would differ.
+        let asked = Kept<UInt64>(0)
+        let deps = stage.deps(processStart: { pid in
+            guard pid == Fake.pid else { return .noProcess }
+            asked.change { $0 += 1 }
+            return .at(Fake.start + asked.get())
+        })
+        let run = try stage.begin(.claude, holding: try stage.take(), deps, launch: fake.launch)
+        let started = try #require(run.started)
+        let record = try #require(Self.recorded(Lock.readRecord(deps)))
+        #expect(asked.get() >= 1)
+        #expect(started.started == record.startTime)
+        #expect(started.started > Fake.start)
+        // Asking the table again gives another time; what was handed back stays the record's.
+        #expect(deps.processStart(Fake.pid) != .at(started.started))
     }
 
     // MARK: Starts that fail
