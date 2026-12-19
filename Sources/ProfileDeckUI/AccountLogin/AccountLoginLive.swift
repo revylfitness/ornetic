@@ -120,8 +120,12 @@ extension AccountLoginDeps {
     /// what the app supplies. Building them starts nothing.
     @MainActor
     public static func live(_ env: PDEnvironment, _ surface: Surface) -> AccountLoginDeps {
-        live(env, surface, program: Bundle.main.executableURL)
+        live(env, surface, program: ownProgram)
     }
+
+    /// The program this app is running as. The real parts look for the link helper beside it, and the check of
+    /// a built app asks about the same place, so the two cannot come apart.
+    static var ownProgram: URL? { Bundle.main.executableURL }
 
     /// The same for a program at a given place: the link helper is the one inside the app that program sits
     /// in. The app names its own program; a test names a file in a folder of its own.

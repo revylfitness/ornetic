@@ -717,7 +717,174 @@ failing $g grep 1 $other 'import WebKit'
 missing $g Sources
 clean $g
 
-for g in guard_login_argument guard_launcher_quoting guard_login_no_logging guard_login_lock_name guard_login_browser_name guard_login_stream_call guard_login_no_clipboard guard_sources_no_links guard_login_session_file guard_no_web_view; do
+g=guard_codex_login_file
+own=Sources/ProfileKit/Codex/LoginFile.swift
+name='let name = "auth.json"'
+clean $g
+seeded $g "the file's name in another part of the app" $other 'let file = home.appendingPathComponent("auth.json")'
+seeded $g "the file's name only in a comment" $other '// Codex keeps it in auth.json.'
+seeded $g "the file's name in another file of the Codex code" Sources/ProfileKit/Codex/Seeded.swift "$name"
+seeded $g "the file's name in a file of the same name in another folder" Sources/ProfileKit/Core/LoginFile.swift "$name"
+seeded $g "the file's name in a copy kept beside the one file" ${own}.orig "$name"
+seeded $g "the file's name in a folder named like the one file" "${own}:1:/Seeded.swift" "$name"
+seeded $g "the file's name in a login file" $folder "$name"
+seeded $g "the file's name in the relay program" $relay "$name"
+seeded $g "the file's name in a file that is not Swift" Sources/CGatewayCodec/include/seeded.h '// auth.json'
+says $g "the file that holds the name is listed" "$other" $other "$name"
+harmless $g "the name once more in the one file" $own '// auth.json, once more.'
+harmless $g "names that only look like it" $other $'let a = "authXjson"\nlet b = "auth_json"\nlet c = "auth.js"\nlet d = "author.json"\n// The auth file, a json file.'
+failing $g grep 1
+failing $g grep 2
+failing $g grep 2 $other "$name"
+missing $g Sources
+clean $g
+
+g=guard_claude_login_file
+own=Sources/ProfileKit/Links/Links.swift
+name='let name = ".credentials.json"'
+clean $g
+seeded $g "the file's name in another part of the app" $other 'let file = home.appendingPathComponent(".credentials.json")'
+seeded $g "the file's name only in a comment" $other '// Claude Code keeps it in .credentials.json.'
+seeded $g "the file's name in another file beside the one file" Sources/ProfileKit/Links/Seeded.swift "$name"
+seeded $g "the file's name in a file of the same name in another folder" Sources/ProfileKit/Core/Links.swift "$name"
+seeded $g "the file's name in a copy kept beside the one file" ${own}.orig "$name"
+seeded $g "the file's name in a folder named like the one file" "${own}:1:/Seeded.swift" "$name"
+seeded $g "the file's name in a login file" $folder "$name"
+seeded $g "the file's name in the relay program" $relay "$name"
+seeded $g "the file's name in a file that is not Swift" Sources/CGatewayCodec/include/seeded.h '// .credentials.json'
+says $g "the file that holds the name is listed" "$other" $other "$name"
+harmless $g "the name once more in the one file" $own '// .credentials.json, once more.'
+harmless $g "names that only look like it" $other $'let a = "credentials.json"\nlet b = ".credentials-json"\nlet c = ".credentialsXjson"\nlet d = ".credentials"\n// The credentials, a json file.'
+failing $g grep 1
+failing $g grep 2
+failing $g grep 2 $other "$name"
+missing $g Sources
+clean $g
+
+g=guard_no_log_out
+clean $g
+seeded $g "a function that ends a login" $other 'func logout() {}'
+seeded $g "the words only in a comment" $other '// Then log out of the account.'
+seeded $g "the words as the last of a line" $other '// The person can log out'
+seeded $g "the words on a button" Sources/ProfileDeckUI/Views/Seeded.swift 'Button("Log Out") {}'
+seeded $g "the words in capital letters" $other 'let key = "LOGOUT"'
+seeded $g "the words inside a longer name" $other 'struct LogOutcome {}'
+seeded $g "the words inside another longer name" $other 'let logOutput = 1'
+seeded $g "the words as an argument for a tool" Sources/ProfileKit/Codex/Seeded.swift 'let args = ["logout"]'
+seeded $g "the words in a login file" $folder 'func logout() {}'
+seeded $g "the words in the relay program" $relay 'func logout() {}'
+seeded $g "the words in a file that is not Swift" Sources/CGatewayCodec/include/seeded.h '// logout'
+says $g "the line is shown with its file and its number" "$other:1:func logout() {}" $other 'func logout() {}'
+harmless $g "words that only look like them" $other $'// A catalog outline; a blog outage; a login; logs; a layout; log in; logged; lockout.\nlet outlog = 1'
+failing $g grep 1
+failing $g grep 1 $other 'func logout() {}'
+missing $g Sources
+clean $g
+
+g=guard_no_mcp_list
+clean $g
+seeded $g "the two arguments side by side" $other 'let args = ["mcp", "list"]'
+seeded $g "the two arguments with no space between" $other 'let args = ["mcp","list"]'
+seeded $g "the two arguments with more space between" $other 'let args = ["mcp",   "list"]'
+seeded $g "the two arguments with a tab between" $other $'let args = ["mcp",\t"list"]'
+seeded $g "the two arguments after another one" $other 'let args = ["--json", "mcp", "list"]'
+seeded $g "the two arguments only in a comment" $other '// It would run "mcp", "list" for that.'
+seeded $g "the two arguments in the Codex code" Sources/ProfileKit/Codex/Seeded.swift 'let args = ["mcp", "list"]'
+seeded $g "the two arguments in a login file" $folder 'let args = ["mcp", "list"]'
+says $g "the line is shown with its file and its number" "$other:1:let args = [\"mcp\", \"list\"]" $other 'let args = ["mcp", "list"]'
+harmless $g "other arguments, and the words on their own" $other $'let a = ["mcp", "add"]\nlet b = ["list", "mcp"]\nlet c = ["mcp", "get", "list"]\nlet d = "mcp list"\n// mcp, list'
+failing $g grep 1
+failing $g grep 1 $other 'let args = ["mcp", "list"]'
+missing $g Sources
+clean $g
+
+g=guard_codex_no_output
+codex=Sources/ProfileKit/Codex/Seeded.swift
+clean $g
+seeded $g "a program run with its output kept" $codex 'let got = Subprocess.run("/bin/ls", [])'
+seeded $g "what a program printed" $codex 'let text = result.stdout'
+seeded $g "what a program printed as errors" $codex 'let text = result.stderr'
+seeded $g "a process of its own" $codex 'let job = Process()'
+seeded $g "the call named only in a comment" $codex '// Subprocess.run( is not used here.'
+seeded $g "a process in the file that looks for the login file" Sources/ProfileKit/Codex/LoginFile.swift 'let job = Process()'
+seeded $g "a process in a folder inside the Codex code" Sources/ProfileKit/Codex/Parts/Seeded.swift 'let job = Process()'
+seeded $g "a process in a file that is not Swift" Sources/ProfileKit/Codex/seeded.txt 'Process()'
+says $g "the line is shown with its file and its number" "$codex:1:let job = Process()" $codex 'let job = Process()'
+harmless $g "the same things outside the Codex code" $other $'let got = Subprocess.run("/bin/ls", [])\nlet text = got.stdout + got.stderr\nlet job = Process()'
+harmless $g "names that only look like them" $codex $'let a = Subprocess.runs\nlet b = stdout\nlet c = stderr\nlet d = ProcessInfo.processInfo\nlet e = Process.self\n// A process, a subprocess, a run.'
+failing $g grep 1
+failing $g grep 1 $codex 'let job = Process()'
+missing $g Sources/ProfileKit/Codex
+missing $g Sources
+clean $g
+
+g=guard_login_hand_over
+policy=Sources/DeckPresenter/AccountLoginLinkPolicy.swift
+prompt=Sources/DeckPresenter/AccountLoginPrompt.swift
+coordinator=Sources/ProfileDeckUI/AccountLogin/AccountLoginCoordinator.swift
+window=Sources/ProfileDeckUI/AccountLogin/AccountLoginWindow.swift
+give='let address = link.handOver()'
+show='let text = code.shown()'
+clean $g
+# The link's address.
+seeded $g "the link's address asked for in another part of the app" $other "$give"
+seeded $g "the link's address asked for in the app's model" Sources/ProfileDeckUI/Model/Seeded.swift "$give"
+seeded $g "the link's function named only in a comment" $other '// handOver() gives the address.'
+seeded $g "the link's function taken by its name" $other 'let give = link.handOver'
+seeded $g "the link's function as the first word of a line" $other 'handOver()'
+seeded $g "the link's address asked for in a new file of the login's folder" $folder "$give"
+seeded $g "the link's address asked for in the login window" $window "$give"
+seeded $g "the link's address asked for where the code is kept" $prompt "$give"
+seeded $g "the link's address asked for in the relay program" $relay "$give"
+seeded $g "the link's address asked for in a file of the same name in another folder" Sources/ProfileDeckUI/Model/AccountLoginCoordinator.swift "$give"
+seeded $g "the link's address asked for in a copy kept beside an allowed file" ${policy}.orig "$give"
+seeded $g "the link's address asked for in a folder named like an allowed file" "${coordinator}:1:/Seeded.swift" "$give"
+seeded $g "the link's address asked for on a line that names an allowed file" $other "$give // $policy:"
+seeded $g "the link's address asked for in a file that is not Swift" Sources/CGatewayCodec/include/seeded.h '// link.handOver()'
+# The code's characters.
+seeded $g "the code's characters asked for in another part of the app" $other "$show"
+seeded $g "the code's characters asked for in the app's own folder" Sources/ProfileDeckUI/App/Seeded.swift "$show"
+seeded $g "the code's characters asked for where an attempt's end is kept" Sources/ProfileDeckUI/AccountLogin/AccountLoginEnding.swift 'func text(_ code: AccountLoginCode?) -> String? { code?.shown() }'
+seeded $g "the code's characters asked for in the coordinator" $coordinator "$show"
+seeded $g "the code's characters asked for where the link is kept" $policy "$show"
+seeded $g "the code's characters asked for in the relay program" $relay "$show"
+seeded $g "the code's characters asked for with a space before the bracket" $other 'let text = code.shown ()'
+seeded $g "the code's characters asked for on a line of its own" $other '    .shown()'
+seeded $g "the code's characters asked for from inside its own type, in another file" $other 'extension AccountLoginCode { var text: String { shown() } }'
+seeded $g "the code's function named in a comment" $other '// shown() gives the characters.'
+seeded $g "the code's characters asked for in a file of the same name in another folder" Sources/ProfileDeckUI/Model/AccountLoginWindow.swift "$show"
+seeded $g "the code's characters asked for in a copy kept beside an allowed file" ${prompt}.orig "$show"
+seeded $g "the code's characters asked for in a folder named like an allowed file" "${window}:1:/Seeded.swift" "$show"
+seeded $g "the code's characters asked for on a line that names an allowed file" $other "$show // $prompt:"
+# What the guard prints.
+says $g "the file that asks for the address is listed" "the link's handOver is named in:"$'\n'"$other" $other "$give"
+says $g "the file that asks for the characters is listed" "the code's shown() is called in:"$'\n'"$other" $other "$show"
+says $g "the link's file is listed when both are asked for" "the link's handOver is named in:"$'\n'"$other" $other "$give" $relay "$show"
+says $g "the code's file is listed when both are asked for" "the code's shown() is called in:"$'\n'"$relay" $other "$give" $relay "$show"
+# The two functions as they are declared today.
+changed $g "the link's function under another name" $policy 'public func handOver() -> URL?' 'public func address() -> URL?'
+changed $g "the link's function giving text" $policy 'public func handOver() -> URL?' 'public func handOver() -> String?'
+changed $g "the code's function under another name" $prompt 'public func shown() -> String' 'public func characters() -> String'
+changed $g "the code's function giving bytes" $prompt 'public func shown() -> String' 'public func shown() -> [UInt8]'
+missing $g $policy
+missing $g $prompt
+harmless $g "each function named once more in the two files that may" \
+  $policy '// handOver(), once more.' $coordinator '// link.handOver(), once more.' $prompt '// shown(), once more.' $window '// code.shown(), once more.'
+harmless $g "names that only look like them" $other \
+  $'let a = handOverride\nlet b = isShown(1)\nlet c = wasShown(x)\nlet d = shownNow()\nlet e = ask.shown\nself.shown = shown\nlet f = unshown(1)\nlet g = handOver2\n// Accounts are shown (two kinds). A handOverNow and a rehandOver are other words; so is hand over.'
+failing $g grep 1
+failing $g grep 2
+failing $g grep 3
+failing $g grep 4
+failing $g grep 5
+failing $g grep 6
+failing $g grep 4 $other "$give"
+failing $g grep 6 $other "$show"
+missing $g Sources
+clean $g
+
+for g in guard_login_argument guard_launcher_quoting guard_login_no_logging guard_login_lock_name guard_login_browser_name guard_login_stream_call guard_login_no_clipboard guard_sources_no_links guard_login_session_file guard_no_web_view \
+    guard_codex_login_file guard_claude_login_file guard_no_log_out guard_no_mcp_list guard_codex_no_output guard_login_hand_over; do
   print -r -- "$g: passes when clean, caught ${caught[$g]:-0} seeded cases, passed ${passed[$g]:-0} harmless ones"
 done
 if (( ${#bad} )); then print -rl -- "${bad[@]}"; exit 1; fi

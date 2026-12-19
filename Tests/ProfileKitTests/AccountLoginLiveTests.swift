@@ -924,6 +924,41 @@ import Testing
         #expect(nowhere == nil)
     }
 
+    @Test @MainActor func theCheckOfABuiltAppNamesTheHelperInsideTheAppTheProgramSitsIn() throws {
+        let folder = try Self.folder()
+        defer { Self.remove(folder) }
+        // The same stand-in app as above; neither file is ever run.
+        let contents = folder.appendingPathComponent("Stand.app/Contents")
+        let programs = contents.appendingPathComponent("MacOS")
+        let helpers = contents.appendingPathComponent("Library/Helpers")
+        try FileManager.default.createDirectory(at: programs, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true)
+        let program = try AccountLoginProbeTests.makeProgram(programs.appendingPathComponent("Stand"))
+        let helper = try AccountLoginProbeTests.makeProgram(helpers.appendingPathComponent(Server.helperName))
+
+        var said: [String] = []
+        let found = UITest.linkHelper(program, say: { said.append($0) })
+        #expect(found == 0)
+        #expect(said == [helper.path])
+
+        // A program that sits in no app, an app whose helper is gone, and no program at all: nothing is said.
+        said = []
+        let loose = try AccountLoginProbeTests.makeProgram(folder.appendingPathComponent("Loose"))
+        let outside = UITest.linkHelper(loose, say: { said.append($0) })
+        #expect(outside == 1)
+        try FileManager.default.removeItem(at: helper)
+        let gone = UITest.linkHelper(program, say: { said.append($0) })
+        #expect(gone == 1)
+        let nowhere = UITest.linkHelper(nil, say: { said.append($0) })
+        #expect(nowhere == 1)
+        #expect(said.isEmpty)
+
+        // This test program sits in no app, so the check run on the place the real parts use finds nothing.
+        let here = UITest.linkHelper(Deps.ownProgram, say: { said.append($0) })
+        #expect(here == 1)
+        #expect(said.isEmpty)
+    }
+
     @Test func aToolStartedThroughTheRealPartsGetsThisProgramsEnvironmentAndItsRecordedTime() async throws {
         let stage = try Stage()
         defer { stage.finish() }

@@ -53,6 +53,7 @@ public enum UITest {
     static let settingsSidebar: CGFloat = 232
 
     public static func run(_ args: [String]) -> Int32 {
+        if args == ["link-helper"] { return linkHelper(AccountLoginDeps.ownProgram) }
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         app.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXManualAccessibility"))
@@ -69,6 +70,16 @@ public enum UITest {
         for f in failures { print("FAIL \(f)") }
         print(failures.isEmpty ? "PASS \(passes) checks in \(scenarios.count + pluginScenes.count + loginScenes.count) scenarios" : "FAIL \(failures.count) of \(passes + failures.count) checks")
         return failures.isEmpty ? 0 : 1
+    }
+
+    /// `ProfileDeck uitest link-helper`: the check of a built app. Says where the link helper is that a real
+    /// login would use for `program` and returns 0; says nothing and returns 1 when there is none, as for a
+    /// program that sits in no app. It starts nothing of the app: no window is made and no data or saved
+    /// setting is read.
+    static func linkHelper(_ program: URL?, say: (String) -> Void = { print($0) }) -> Int32 {
+        guard let helper = AccountLoginRelayServer.helper(for: program) else { return 1 }
+        say(helper.path)
+        return 0
     }
 
     /// A window that stays where it's put, far from every display. AppKit would otherwise move it onto one.

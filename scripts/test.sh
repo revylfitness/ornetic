@@ -84,6 +84,13 @@ out=$(.build/debug/OrneticLinkRelay 2>&1); rc=$?
 [[ -n "$out" ]] && print -r -- "$out"
 if (( rc != 0 )) || [[ -n "$out" ]]; then failed+=("link relay (exit $rc)"); fi
 
+step "no link helper outside an app"
+# The program in the build folder sits in no app, so it has no link helper and says so by ending with 1 and
+# no words. scripts/packaging-test.zsh asks a built app the same thing and expects the helper inside it.
+out=$($bin uitest link-helper 2>&1); rc=$?
+[[ -n "$out" ]] && print -r -- "$out"
+if (( rc != 1 )) || [[ -n "$out" ]]; then failed+=("link helper outside an app (exit $rc)"); fi
+
 step "old sidebar code is gone"
 old=$(grep -rlwE "DriftView|CatalogView|SetsView|LinksView|PluginsView|SecretsView|FindingsView|PlanPreviewSheet|AccountSheet|ToastState|undoLast" Sources/ProfileDeck Sources/ProfileDeckUI 2>/dev/null)
 if [[ -n "$old" ]]; then print -r -- "$old"; failed+=("old code still present"); fi
@@ -96,20 +103,16 @@ if [[ -n "$left" ]]; then print -r -- "$left"; failed+=("trial leftovers"); fi
 step "Codex safety"
 # Codex's login file is named in one place, Claude's only in the list of files never linked; Ornetic never
 # logs anyone out, never lists Codex's servers, passes "login" only to open Log In in Terminal, and the Codex
-# code never runs anything that prints (its one check runs with output thrown away).
+# code never runs anything that prints (its one check runs with output thrown away). Each check is a guard in
+# scripts/guards.zsh, which fails as well when its own search could not be run; the "login" argument has one
+# counted exception there.
 codex_bad=()
-hit=$(grep -rln 'auth\.json' Sources | grep -vx 'Sources/ProfileKit/Codex/LoginFile.swift')
-[[ -n "$hit" ]] && codex_bad+=("auth.json outside LoginFile.swift: $hit")
-hit=$(grep -rln '\.credentials\.json' Sources | grep -vx 'Sources/ProfileKit/Links/Links.swift')
-[[ -n "$hit" ]] && codex_bad+=(".credentials.json outside Links.swift: $hit")
-hit=$(grep -rniE 'logout|log ?out\b' Sources)
-[[ -n "$hit" ]] && codex_bad+=("log out: $hit")
-hit=$(grep -rnE '"mcp",[[:space:]]*"list"' Sources)
-[[ -n "$hit" ]] && codex_bad+=("mcp list: $hit")
-# The "login" argument check, with its one counted exception, is guard_login_argument in scripts/guards.zsh.
+hit=$(guard_codex_login_file) || codex_bad+=("auth.json outside LoginFile.swift: $hit")
+hit=$(guard_claude_login_file) || codex_bad+=(".credentials.json outside Links.swift: $hit")
+hit=$(guard_no_log_out) || codex_bad+=("log out: $hit")
+hit=$(guard_no_mcp_list) || codex_bad+=("mcp list: $hit")
 hit=$(guard_login_argument) || codex_bad+=("login argument outside SystemActions.swift: $hit")
-hit=$(grep -rnE 'Subprocess\.run\(|\.stdout|\.stderr|Process\(\)' Sources/ProfileKit/Codex)
-[[ -n "$hit" ]] && codex_bad+=("output read in Codex code: $hit")
+hit=$(guard_codex_no_output) || codex_bad+=("output read in Codex code: $hit")
 if (( ${#codex_bad} )); then print -rl -- "${codex_bad[@]}"; failed+=("Codex safety"); fi
 
 step "launch scripts hold only quoted values"
@@ -128,6 +131,9 @@ step "login pieces stay in their own files"
 # the clipboard. These searches read the files under Sources and follow no link, so nothing there is one.
 # The system's private login window is named only in the one file that opens it, and no file names a web
 # view, so a login page is never shown in a window that Ornetic could read from.
+# The function that gives the link's address is named only where the link is kept and in the file that opens
+# the browser window; the one that gives the code's characters only where the code is kept and in the login
+# window, which draws them.
 out=$(guard_login_lock_name) || { print -r -- "$out"; failed+=("login lock name"); }
 out=$(guard_login_browser_name) || { print -r -- "$out"; failed+=("login link variable"); }
 out=$(guard_login_stream_call) || { print -r -- "$out"; failed+=("login start call"); }
@@ -135,6 +141,7 @@ out=$(guard_login_no_clipboard) || { print -r -- "$out"; failed+=("login clipboa
 out=$(guard_sources_no_links) || { print -r -- "$out"; failed+=("links under Sources"); }
 out=$(guard_login_session_file) || { print -r -- "$out"; failed+=("login session file"); }
 out=$(guard_no_web_view) || { print -r -- "$out"; failed+=("web view"); }
+out=$(guard_login_hand_over) || { print -r -- "$out"; failed+=("login link and code hand-over"); }
 
 step "guards catch a seeded line"
 # Each guard in scripts/guards.zsh must fail on a throwaway copy of Sources with one forbidden line added.

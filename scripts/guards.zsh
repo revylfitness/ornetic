@@ -549,3 +549,107 @@ guard_no_web_view() {
   print -r -- "$hit"
   return 1
 }
+
+# Codex keeps its login in one file, and only LoginFile.swift may name that file: it asks whether the file is
+# there and never reads it. The first search lists every file under Sources that holds the name, comments
+# included, and the second drops the one file allowed to, by its whole path; those left are listed.
+guard_codex_login_file() {
+  local hit rc
+  hit=$(grep -rln -- 'auth\.json' Sources 2>&1); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  hit=$(print -r -- "$hit" | grep -vxF -- 'Sources/ProfileKit/Codex/LoginFile.swift'); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  [[ -z "$hit" ]] && return 0
+  print -r -- "$hit"
+  return 1
+}
+
+# The file Claude Code keeps a login in is named only in Links.swift, in the list of files that are never
+# linked from one account to another. The first search lists every file under Sources that holds the name,
+# comments included, and the second drops the one file allowed to, by its whole path; those left are listed.
+guard_claude_login_file() {
+  local hit rc
+  hit=$(grep -rln -- '\.credentials\.json' Sources 2>&1); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  hit=$(print -r -- "$hit" | grep -vxF -- 'Sources/ProfileKit/Links/Links.swift'); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  [[ -z "$hit" ]] && return 0
+  print -r -- "$hit"
+  return 1
+}
+
+# Ornetic never ends anyone's login, so the words for it stand nowhere under Sources: as one word or as two,
+# in any letter case, in code, in text and in comments, and inside a longer name as well. Every line that
+# holds them is listed.
+guard_no_log_out() {
+  local hit rc
+  hit=$(grep -rniE -- 'logout|log ?out\b' Sources 2>&1); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  [[ -z "$hit" ]] && return 0
+  print -r -- "$hit"
+  return 1
+}
+
+# Ornetic never asks a tool to list its servers: the arguments "mcp" and "list" stand side by side nowhere
+# under Sources. Every line that holds them is listed.
+guard_no_mcp_list() {
+  local hit rc
+  hit=$(grep -rnE -- '"mcp",[[:space:]]*"list"' Sources 2>&1); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  [[ -z "$hit" ]] && return 0
+  print -r -- "$hit"
+  return 1
+}
+
+# The Codex code in ProfileKit runs nothing whose output it could read: no file in Sources/ProfileKit/Codex
+# names the call that runs a program and keeps what it printed, either output of a program, or a process of
+# its own. Its one check runs with the output thrown away. Every line that holds such a name is listed.
+guard_codex_no_output() {
+  local hit rc
+  hit=$(grep -rnE -- 'Subprocess\.run\(|\.stdout|\.stderr|Process\(\)' Sources/ProfileKit/Codex 2>&1); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  [[ -z "$hit" ]] && return 0
+  print -r -- "$hit"
+  return 1
+}
+
+# The login link and the one-time code each leave their own type through one function: handOver() gives the
+# link's address and shown() gives the code's characters. Each function may be named only in the file that
+# holds it and in the one file that uses it: the link's in AccountLoginLinkPolicy.swift and, to open the
+# browser window, in AccountLoginCoordinator.swift; the code's in AccountLoginPrompt.swift and, to draw it,
+# in AccountLoginWindow.swift. The logging guard reads all four, so the characters come out only where
+# nothing may be written to a log, and no other file can take them to one. The searches go by name through
+# every file under Sources, comments included: the word handOver, and the word shown where it is called,
+# which is after a dot with a "(" behind it, or with the "(" right against it. ("Accounts are shown (two
+# kinds)" in a comment is neither.)
+# The files that hold a name are listed, and the allowed ones are dropped by their whole paths. The guard
+# also fails when either function is no longer declared the way it is today, because it would then be
+# watching a name that nothing uses.
+# What this check cannot see: shown taken by its name without being called (`let give = code.shown`),
+# another way out added to either type under another name, and what the two files that may use a function
+# do with the value they get; the logging guard reads those.
+guard_login_hand_over() {
+  local hit rc found=''
+  hit=$(grep -cF -- 'public func handOver() -> URL?' Sources/DeckPresenter/AccountLoginLinkPolicy.swift 2>&1); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  if (( rc == 1 )); then print -r -- "handOver() is no longer declared in AccountLoginLinkPolicy.swift"; return 1; fi
+  hit=$(grep -cF -- 'public func shown() -> String' Sources/DeckPresenter/AccountLoginPrompt.swift 2>&1); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  if (( rc == 1 )); then print -r -- "shown() is no longer declared in AccountLoginPrompt.swift"; return 1; fi
+  hit=$(grep -rlE -- '(^|[^[:alnum:]_])handOver([^[:alnum:]_]|$)' Sources 2>&1); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  hit=$(print -r -- "$hit" | grep -vxF -e 'Sources/DeckPresenter/AccountLoginLinkPolicy.swift' -e 'Sources/ProfileDeckUI/AccountLogin/AccountLoginCoordinator.swift'); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  [[ -n "$hit" ]] && found="the link's handOver is named in:"$'\n'"$hit"
+  hit=$(grep -rlE -- '[.]shown[[:space:]]*[(]|(^|[^[:alnum:]_])shown[(]' Sources 2>&1); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  hit=$(print -r -- "$hit" | grep -vxF -e 'Sources/DeckPresenter/AccountLoginPrompt.swift' -e 'Sources/ProfileDeckUI/AccountLogin/AccountLoginWindow.swift'); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  if [[ -n "$hit" ]]; then
+    [[ -n "$found" ]] && found+=$'\n'
+    found+="the code's shown() is called in:"$'\n'"$hit"
+  fi
+  [[ -z "$found" ]] && return 0
+  print -r -- "$found"
+  return 1
+}

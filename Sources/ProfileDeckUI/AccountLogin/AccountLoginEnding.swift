@@ -221,8 +221,8 @@ public struct AccountLoginWindow: Equatable {
     /// The sentences shown during an attempt.
     public var lines: [String]
     /// Codex only: the code to type into the browser window. It is here only while the attempt is running and
-    /// the browser window was shown; it is taken away the moment the attempt stops. It is shown with
-    /// `AccountLoginCode.shown()` and kept nowhere else.
+    /// the browser window was shown; it is taken away the moment the attempt stops. Only the login window
+    /// asks the code for its characters, to draw them; they are kept nowhere else.
     public var code: AccountLoginCode?
     /// A further sentence some tools get.
     public var hint: String?
