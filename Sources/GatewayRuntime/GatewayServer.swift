@@ -25,6 +25,21 @@ public enum GatewayServer {
         guard let bound = listener.channel.localAddress?.port else { throw GatewayError.unavailable }
         do { try ready(.init(generation:app.generation,instance:img.instance,port:bound,pid:getpid())) }
         catch { try? await listener.channel.close(); throw error }
+        let refreshTask = Task {
+            guard let oauth = try? ProviderOAuth(vault: vault, transport: transport) else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                // Handoff trials must never spend a live refresh token.
+                do {
+                    if try GatewayHandoff(vault).mode(generation: generation) == nil {
+                        try await oauth.refreshNext()
+                    }
+                } catch {
+                    // The vault records exchange failures. A locked vault can be retried on the next tick.
+                }
+            }
+        }
+        defer { refreshTask.cancel() }
         let limit = Connections()
         try await listener.executeThenClose { inbound in
             try await withThrowingDiscardingTaskGroup { group in

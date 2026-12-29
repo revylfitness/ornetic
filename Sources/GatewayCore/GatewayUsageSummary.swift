@@ -92,6 +92,7 @@ public struct GatewayUsageSummary: Equatable, Sendable {
 
         for r in receipts {
             if let cutoff, r.at < cutoff { continue }
+            if r.operation == "oauth.refresh" { continue }
             if r.operation.hasPrefix("hub.") {
                 hubPolls += 1
                 continue

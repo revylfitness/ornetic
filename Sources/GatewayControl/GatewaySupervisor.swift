@@ -49,6 +49,7 @@ public actor GatewaySupervisor {
                 img.grants[replaceID] = grant
                 img.clearCooldowns(for: replaceID)
                 img.rotations?[replaceID] = nil
+                img.refreshFailures?[replaceID] = nil
             } else {
                 var account = GatewayAccount(
                     id: UUID().uuidString,
@@ -64,7 +65,7 @@ public actor GatewaySupervisor {
                 img.grants[account.id] = grant
             }
         }
-        if let replaceID = pending.replaceID, cachedQuotas[replaceID]?.isAuthError == true {
+        if let replaceID = pending.replaceID {
             cachedQuotas[replaceID] = nil
             vault.saveQuotas(Array(cachedQuotas.values))
         }
@@ -90,19 +91,16 @@ public actor GatewaySupervisor {
         var renewedInPass = Set<String>()
         let hasVaultAntigravity = img.accounts.contains { $0.enabled && $0.provider == .antigravity }
         for account in img.accounts where account.enabled && [.claude, .codex, .antigravity].contains(account.provider) {
-            guard var grant = img.grants[account.id] else { continue }
-            if grant.kind == .oauth,
-               !grant.pending,
-               [.claude, .codex].contains(account.provider),
-               let expiry = grant.expires ?? ProviderOAuth.decodeTokenExpiry(grant.token),
-               expiry < Date().addingTimeInterval(45),
-               grant.refreshToken != nil,
-               grant.oauthClientID != nil {
-                if let renewed = try? await oauthHelper.renew(account.id) {
-                    grant = renewed
-                    renewedInPass.insert(account.id)
-                }
+            guard let original = img.grants[account.id] else { continue }
+            if account.provider == .antigravity {
+                resolved.append((account, original))
+                continue
             }
+            guard let grant = try? await oauthHelper.usableGrant(account.id, grant: original) else {
+                cachedQuotas[account.id] = nil
+                continue
+            }
+            if grant != original { renewedInPass.insert(account.id) }
             resolved.append((account, grant))
         }
 
@@ -135,7 +133,7 @@ public actor GatewaySupervisor {
                grant.kind == .oauth, !grant.pending,
                [.claude, .codex].contains(account.provider),
                grant.refreshToken != nil, grant.oauthClientID != nil,
-               let renewed = try? await oauthHelper.renew(account.id),
+               let renewed = try? await oauthHelper.renew(account.id, observed: grant),
                renewed.generation != grant.generation || renewed.token != grant.token {
                 item = await QuotaFetcher.fetch(account: account, grant: renewed, transport: client)
             }
@@ -160,12 +158,8 @@ public actor GatewaySupervisor {
         let oauthHelper = try oauth()
         var grants = img.grants
         for account in img.accounts where account.enabled && [.claude, .codex].contains(account.provider) {
-            guard let grant = grants[account.id],
-                  grant.kind == .oauth, !grant.pending,
-                  let expiry = grant.expires ?? ProviderOAuth.decodeTokenExpiry(grant.token), expiry < Date().addingTimeInterval(45),
-                  grant.refreshToken != nil, grant.oauthClientID != nil else { continue }
-            if let renewed = try? await oauthHelper.renew(account.id) {
-                grants[account.id] = renewed
+            if let grant = grants[account.id] {
+                grants[account.id] = try? await oauthHelper.usableGrant(account.id, grant: grant)
             }
         }
         let fetched = await ModelCatalogFetcher.fetch(accounts: img.accounts, grants: grants, transport: client)
@@ -364,7 +358,14 @@ public actor GatewaySupervisor {
                 message = try await refreshModelCatalog(syncCodex: syncCodex)
             case .renewAccount:
                 guard let id=r.fields["id"],try vault.read().revision==r.revision else {throw GatewayError.conflict}
-                _=try await oauth().renew(id)
+                do {
+                    _ = try await oauth().renew(id)
+                } catch {
+                    if let current = try? snapshot(includeActivity: false), let notice = current.refreshNotice(for: id) {
+                        return ControlReply(current, error: notice)
+                    }
+                    throw error
+                }
                 if cachedQuotas[id]?.isAuthError == true {
                     cachedQuotas[id] = nil
                     vault.saveQuotas(Array(cachedQuotas.values))

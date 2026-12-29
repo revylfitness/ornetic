@@ -27,6 +27,7 @@ public struct GatewayGrant: Codable, Equatable, Sendable {
     public var refreshToken: String?
     public var oauthClientID: String?
     public var idToken: String?
+    public var refreshAt: Date?
     public var expires: Date?
     public var generation: Int = 0
     public var pending: Bool = false
@@ -133,6 +134,7 @@ public struct GatewayImage: Codable, Sendable {
     public var http: GatewayHTTPSettings { httpSettings ?? .native }
     public var grantHistory:[String:[PortableRotation]]?
     public var spentGrants: Set<String>?
+    public var refreshFailures: [String: RefreshFailure]?
     public var rotations: [String:GrantRotation]?
     public var configurationYAML:String?
     public var remotes:[ManagedInstance]?

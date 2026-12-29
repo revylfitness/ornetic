@@ -1,4 +1,7 @@
 import Foundation
+import AsyncHTTPClient
+import NIOCore
+import NIOPosix
 import CryptoKit
 import GatewayCore
 import ProfileKit
@@ -45,6 +48,25 @@ public struct OAuthChallenge: Sendable {
         return code
     }
 }
+private struct ExchangeFailure: Error {
+    let status: Int
+    let retryAfter: TimeInterval?
+
+    init(status: Int, retryAfter: String?) {
+        self.status = status
+        guard let value = retryAfter else { self.retryAfter = nil; return }
+        if let seconds = Int(value), (0...31_536_000).contains(seconds) {
+            self.retryAfter = Double(seconds)
+        } else {
+            let date = DateFormatter()
+            date.locale = Locale(identifier: "en_US_POSIX")
+            date.timeZone = TimeZone(secondsFromGMT: 0)
+            date.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+            self.retryAfter = date.date(from: value)?.timeIntervalSinceNow
+        }
+    }
+}
+
 public struct ProviderOAuth: Sendable {
     public let vault:GatewayVault, transport:ProviderTransport
     public init(vault:GatewayVault,transport:ProviderTransport) throws {
@@ -62,12 +84,16 @@ public struct ProviderOAuth: Sendable {
         }
         let r=try await transport.send(url:claude ? "https://platform.claude.com/v1/oauth/token":"https://auth.openai.com/oauth/token",
                                         method:"POST",headers:["content-type":claude ? "application/json":"application/x-www-form-urlencoded","accept":"application/json"],payload:payload,deadline:18)
-        guard r.status.code == 200 else {throw GatewayError.unavailable}
+        guard r.status.code == 200 else {
+            guard previous != nil else { throw GatewayError.unavailable }
+            throw ExchangeFailure(status: Int(r.status.code), retryAfter: r.headers.first(name: "retry-after"))
+        }
         let body=try await r.body.collect(upTo:128 << 10)
         struct Token:Decodable {let access_token:String,refresh_token:String?,expires_in:Int,id_token:String?,token_type:String?}
         let t=try JSONDecoder().decode(Token.self,from:Data(body.readableBytesView))
-        guard !t.access_token.isEmpty,t.expires_in>0,t.expires_in<366*86400,t.token_type?.lowercased() ?? "bearer" == "bearer" else {throw GatewayError.invalid}
+        guard !t.access_token.isEmpty,t.refresh_token?.isEmpty != true,t.expires_in>0,t.expires_in<366*86400,t.token_type?.lowercased() ?? "bearer" == "bearer" else {throw GatewayError.invalid}
         var g=GatewayGrant(.oauth,token:t.access_token,refreshToken:t.refresh_token ?? previous?.refreshToken,expires:Date().addingTimeInterval(Double(t.expires_in)))
+        g.refreshAt = g.expires?.addingTimeInterval(-min(180, Double(t.expires_in) / 5))
         g.generation=(previous?.generation ?? -1)+1;g.oauthClientID=fields["client_id"];g.idToken=t.id_token ?? previous?.idToken
         return g
     }
@@ -76,18 +102,90 @@ public struct ProviderOAuth: Sendable {
         if c.provider == .claude {f["state"]=c.state}
         return try await exchange(c.provider,fields:f)
     }
-    public func renew(_ account:String) async throws -> GatewayGrant {
-        let rotation=GatewayRotation(vault),s=try vault.read()
-        guard let a=s.accounts.first(where:{$0.id==account && $0.enabled}),let old=s.grants[account],
-              [.claude,.codex].contains(a.provider) else {throw GatewayError.unsupported}
-        if old.pending {return try rotation.recover(account)}
-        guard let refresh=old.refreshToken,!refresh.isEmpty,let client=old.oauthClientID,!client.isEmpty else {throw GatewayError.unsupported}
-        let claim=try rotation.claim(account,expected:old.generation)
-        var fields=["client_id":client,"grant_type":"refresh_token","refresh_token":refresh]
-        if a.provider == .codex {fields["scope"]="openid profile email"}
-        // After the claim, a lost response is ambiguous. Never submit this grant again on a timeout or a 401.
-        let next=try await exchange(a.provider,fields:fields,previous:old)
-        try rotation.receive(claim,grant:next);return try rotation.recover(account)
+    public func usableGrant(_ id: String, grant: GatewayGrant) async throws -> GatewayGrant {
+        if grant.pending { return try await renew(id, observed: grant) }
+        guard grant.kind == .oauth, let expiry = grant.expires ?? Self.decodeTokenExpiry(grant.token),
+              expiry <= Date().addingTimeInterval(45) else { return grant }
+        do {
+            return try await renew(id, observed: grant)
+        } catch {
+            // During a safe backoff, a still-valid access token can finish its lifetime.
+            let current = try vault.read()
+            guard expiry > Date(), current.grants[id] == grant,
+                  current.accounts.contains(where: { $0.id == id && $0.enabled }) else { throw error }
+            return grant
+        }
+    }
+
+    /// Keep a claimed exchange alive even if the model client disconnects.
+    public func renew(_ account: String, observed: GatewayGrant? = nil) async throws -> GatewayGrant {
+        try Task.checkCancellation()
+        return try await Task { try await rotate(account, observed: observed) }.value
+    }
+
+    private func rotate(_ account: String, observed: GatewayGrant?) async throws -> GatewayGrant {
+        let rotation = GatewayRotation(vault), state = try vault.read()
+        guard let owner = state.accounts.first(where: { $0.id == account && $0.enabled }),
+              let old = state.grants[account], [.claude, .codex].contains(owner.provider) else {
+            throw GatewayError.unsupported
+        }
+        if old.pending {
+            guard state.rotations?[account]?.received != nil else { throw GatewayError.unavailable }
+            return try rotation.recover(account)
+        }
+        if let observed, old != observed { return old }
+        guard let refresh = old.refreshToken, !refresh.isEmpty,
+              let client = old.oauthClientID, !client.isEmpty else { throw GatewayError.unsupported }
+        let claim = try rotation.claim(account, expected: old.generation, matching: old)
+        var fields = ["client_id": client, "grant_type": "refresh_token", "refresh_token": refresh]
+        if owner.provider == .codex { fields["scope"] = "openid profile email" }
+        let next: GatewayGrant
+        do {
+            next = try await exchange(owner.provider, fields: fields, previous: old)
+        } catch {
+            let response = error as? ExchangeFailure
+            let reason: RefreshFailure.Reason
+            switch response?.status {
+            case 429: reason = .rateLimited
+            case 400, 401, 403: reason = .rejected
+            default: reason = Self.failedBeforeSending(error) ? .connection : .uncertain
+            }
+            try rotation.fail(claim, reason: reason, status: response?.status, retryAfter: response?.retryAfter)
+            throw GatewayError.unavailable
+        }
+        try rotation.receive(claim, grant: next)
+        return try rotation.recover(account)
+    }
+
+    // A read timeout, a dropped connection or a malformed success may follow a rotation.
+    // Only connection establishment failures prove the request did not reach the issuer.
+    static func failedBeforeSending(_ error: Error) -> Bool {
+        if let failure = error as? HTTPClientError {
+            return failure == .connectTimeout || failure == .tlsHandshakeTimeout
+        }
+        if let failure = error as? IOError { return failure.errnoCode == ECONNREFUSED }
+        return error is NIOConnectionError || error is SocketAddressError.UnknownHost
+    }
+
+    /// One due account per tick, including after sleep. Foreground traffic can still
+    /// renew on demand. Both processes observe the same claim and backoff in the vault.
+    func refreshNext(now: Date = Date()) async throws {
+        let state = try vault.read()
+        for account in state.accounts where account.enabled && [.claude, .codex].contains(account.provider) {
+            let id = account.id
+            guard let grant = state.grants[id], grant.kind == .oauth else { continue }
+            if state.rotations?[id]?.received != nil {
+                _ = try GatewayRotation(vault).recover(id)
+                return
+            }
+            guard !grant.pending, grant.refreshToken?.isEmpty == false, grant.oauthClientID?.isEmpty == false,
+                  state.canRefresh(account, now: now) else { continue }
+            let expiry = grant.expires ?? Self.decodeTokenExpiry(grant.token)
+            let due = state.refreshFailures?[id]?.retryAt ?? grant.refreshAt ?? expiry?.addingTimeInterval(-180)
+            guard let due, due <= now else { continue }
+            _ = try await renew(id, observed: grant)
+            return
+        }
     }
 
     public struct IDTokenProfile: Equatable, Sendable {

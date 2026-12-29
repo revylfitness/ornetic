@@ -127,7 +127,9 @@ import GatewayCore
                                                 Task { _ = await run(.init(.resetCooldown, revision: state.revision, fields: ["id": account.id])) }
                                             }
                                         }
-                                        if let quota = quotasByID[account.id] {
+                                        if let notice = state.refreshNotice(for: account.id) {
+                                            Text(notice).font(.caption).foregroundStyle(.secondary)
+                                        } else if let quota = quotasByID[account.id] {
                                             QuotaBarsView(quota: quota)
                                         } else if refreshingQuotas {
                                             ProgressView().controlSize(.small)
@@ -568,7 +570,7 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
                                 .controlSize(.small)
                                 .disabled(!state.configured || busy)
                             }
-                            if state.renewable.contains(a.id) {
+                            if state.renewable.contains(a.id), state.refreshFailures[a.id] == nil {
                                 Button("Renew"){invoke(.renewAccount,["id":a.id])}
                                     .controlSize(.small)
                                     .disabled(busy)
@@ -581,7 +583,9 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
                                 invoke(.resetCooldown, ["id": a.id])
                             }
                         }
-                        if a.enabled, let quota = panelQuotasByID[a.id] {
+                        if a.enabled, let notice = state.refreshNotice(for: a.id) {
+                            Text(notice).font(.caption).foregroundStyle(.secondary)
+                        } else if a.enabled, let quota = panelQuotasByID[a.id] {
                             QuotaBarsView(quota: quota)
                         }
                         AccountRoutingEditor(account: a, busy: busy) { fields in

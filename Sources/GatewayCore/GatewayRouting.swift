@@ -128,6 +128,9 @@ public actor GatewayPool {
             guard a.enabled, operation.accepts(a.provider), let grant = img.grants[a.id], (!grant.pending || img.rotations?[a.id]?.received != nil),
                   (client.pinnedAccount == nil || client.pinnedAccount == a.id),
                   !img.isCoolingDown(a, model: model, now: now) else { return false }
+            // Don't spend an attempt on an expired account still waiting for its retry.
+            if let retry = img.refreshFailures?[a.id]?.retryAt, retry > now,
+               let expiry = grant.expires, expiry <= now { return false }
             return a.models?.contains(model) ?? true
         }
         let ttl = TimeInterval(img.effectiveSessionAffinityTTL)

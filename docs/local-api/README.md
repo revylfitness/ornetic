@@ -30,3 +30,15 @@ swift build -j 8
 scripts/test.sh
 scripts/bundle.sh
 ```
+
+## Automatic sign-in refresh
+
+The Local API has its own Claude and Codex sign-ins. Signing in from a CLI updates that CLI’s profile. To reconnect a gateway account, open **Local API → Providers & Accounts** and choose **Sign In…** on the existing row.
+
+While the gateway is running, it checks for an account due for renewal every 15 seconds. It renews one account per check, starting up to three minutes before expiry. Foreground requests can also trigger a renewal. A shared claim prevents concurrent exchanges for the same account across the worker and supervisor.
+
+- **Connection setup failed or the token endpoint returned HTTP 429.** Ornetic keeps the credential and retries automatically. The delay starts at 30 seconds and doubles up to 15 minutes. A longer valid provider delay takes precedence. The retry time survives a restart.
+- **The issuer rejected the credential or the outcome is unknown.** Sign in again on that row. A lost reply can mean the issuer already replaced the token. Restarting the app does not make the previous token safe to reuse.
+- **A quota check returned HTTP 429.** The usage display was rate-limited. This alone does not require a new sign-in.
+
+If renewal fails before a model request is sent, the gateway tries another eligible account within the existing routing and pinning rules. With request activity enabled, filter **Request Activity** by `oauth.refresh` to see the account, time and failure category. These entries exclude provider response bodies and credentials and do not count toward model usage.

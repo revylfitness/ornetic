@@ -16,6 +16,7 @@ cmds=[("signatures",["/usr/bin/codesign","--verify","--deep","--strict",app]),("
       ("native-spare-port",[helper/"OrneticGatewayRehearsal","3","1"]),("t3-swift-http",[sys.executable,scripts/"http_rehearsal.py",helper]),
       ("pinned-clients-and-v8",[sys.executable,scripts/"client_rehearsal.py","--bin",helper,"--reference",a.reference]),
       ("stream-pressure",[sys.executable,scripts/"pressure_rehearsal.py",helper]),("supervisor-and-oauth",[sys.executable,scripts/"supervisor_rehearsal.py",helper]),
+      ("refresh-recovery",[sys.executable,scripts/"refresh_rehearsal.py",helper]),
       ("trial-budgets",[sys.executable,scripts/"trial_rehearsal.py",helper]),
       ("single-generation-clients",[sys.executable,scripts/"pilot_rehearsal.py",helper,a.t3]),
       ("incumbent-grant-reader",[sys.executable,scripts/"receipt_rehearsal.py",a.core_source]),

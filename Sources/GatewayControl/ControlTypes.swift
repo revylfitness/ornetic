@@ -32,7 +32,22 @@ public struct ControlSnapshot: Codable, Sendable {
     public var accounts: [GatewayAccount] = []
     public var clients: [ClientDescription] = []
     public var aliases: [String:GatewayAlias] = [:]
+    public var refreshFailures: [String: RefreshFailure] = [:]
+    public var refreshing = Set<String>()
     public var renewable = Set<String>(), needsSignIn = Set<String>()
+    public func refreshNotice(for id: String, now: Date = Date()) -> String? {
+        if refreshing.contains(id) { return "Refreshing sign-in…" }
+        if let failure = refreshFailures[id] {
+            if let date = failure.retryAt {
+                let retry = date > now
+                    ? "Will retry after " + date.formatted(date: .omitted, time: .standard) + "."
+                    : "Waiting to retry."
+                return failure.description + " " + retry
+            }
+            return failure.description
+        }
+        return needsSignIn.contains(id) ? "Sign in again in Providers & Accounts." : nil
+    }
     public var cooldowns: [String: Date] = [:]
     public var modelCooldowns: [String: [String: Date]] = [:]
     public var quotas: [AccountQuota] = []
@@ -65,6 +80,8 @@ public struct ControlSnapshot: Codable, Sendable {
         accounts = try c.decodeIfPresent([GatewayAccount].self, forKey: .accounts) ?? []
         clients = try c.decodeIfPresent([ClientDescription].self, forKey: .clients) ?? []
         aliases = try c.decodeIfPresent([String: GatewayAlias].self, forKey: .aliases) ?? [:]
+        refreshFailures = try c.decodeIfPresent([String: RefreshFailure].self, forKey: .refreshFailures) ?? [:]
+        refreshing = try c.decodeIfPresent(Set<String>.self, forKey: .refreshing) ?? []
         renewable = try c.decodeIfPresent(Set<String>.self, forKey: .renewable) ?? []
         needsSignIn = try c.decodeIfPresent(Set<String>.self, forKey: .needsSignIn) ?? []
         cooldowns = try c.decodeIfPresent([String: Date].self, forKey: .cooldowns) ?? [:]
@@ -87,8 +104,18 @@ public struct ControlSnapshot: Codable, Sendable {
         sessionAffinityTTL = s.effectiveSessionAffinityTTL
         retryRounds = s.retryRounds ?? 0
         retryAccountLimit = s.retryAccountLimit ?? 0
-        renewable = Set(s.grants.compactMap{ id,g in !g.pending && g.refreshToken != nil && g.oauthClientID != nil ? id:nil })
-        needsSignIn = Set(s.grants.compactMap{ id,g in (g.pending && s.rotations?[id]?.received==nil) || (g.kind == .oauth && (g.expires ?? .distantFuture)<now && !renewable.contains(id)) ? id:nil })
+        refreshFailures = s.refreshFailures ?? [:]
+        for (id, grant) in s.grants where grant.kind == .oauth {
+            if s.isRefreshing(id, now: now) {
+                refreshing.insert(id)
+            } else if grant.pending {
+                if s.rotations?[id]?.received == nil { needsSignIn.insert(id) }
+            } else if grant.refreshToken?.isEmpty == false && grant.oauthClientID?.isEmpty == false {
+                renewable.insert(id)
+            } else if (grant.expires ?? .distantFuture) <= now {
+                needsSignIn.insert(id)
+            }
+        }
         cooldowns = s.cooldowns.filter { $0.value > now }
         var activeModelCooldowns: [String: [String: Date]] = [:]
         for (accountID, entries) in s.modelCooldowns ?? [:] {
@@ -216,7 +243,7 @@ public enum GatewayEditor {
                 if enable && s.accounts[i].disableCooling == false && (s.retryRounds ?? 0) > 0 { s.retryRounds = 0 }
             case .removeAccount:
                 let id = try field("id"); guard s.rotations?[id] == nil, s.accounts.contains(where:{$0.id == id}), !s.clients.contains(where:{ $0.pinnedAccount == id && $0.enabled }) else { throw GatewayError.conflict }
-                s.accounts.removeAll { $0.id == id }; s.grants[id] = nil; s.clearCooldowns(for: id)
+                s.accounts.removeAll { $0.id == id }; s.grants[id] = nil; s.refreshFailures?[id] = nil; s.clearCooldowns(for: id)
                 for i in s.clients.indices where s.clients[i].pinnedAccount == id { s.clients[i].pinnedAccount = nil }
             case .resetCooldown:
                 let id = try field("id")
