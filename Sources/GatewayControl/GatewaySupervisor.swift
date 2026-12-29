@@ -155,6 +155,7 @@ public actor GatewaySupervisor {
     private var catalogTimer: Task<Void, Never>?
     private var catalogRequest: Task<ModelCatalogFetcher.FetchResult, Error>?
     private var lastCatalogAttempt: Date?
+    private var favoritesCheck: (date: Date, status: String)?
 
     private func scheduleCatalog() {
         guard !vault.isRehearsal else { return }
@@ -166,10 +167,39 @@ public actor GatewaySupervisor {
         }
     }
 
-    private func automaticRefresh() async {
-        guard process?.isRunning == true, !Task.isCancelled, catalogRequest == nil,
-              lastCatalogAttempt.map({ Date().timeIntervalSince($0) >= 60 }) ?? true else { return }
-        _ = try? await fetchCatalog()
+    private func automaticRefresh(force: Bool = false) async {
+        guard process?.isRunning == true, !Task.isCancelled else { return }
+        if !force {
+            if catalogRequest != nil { return }
+            if let lastCatalogAttempt, Date().timeIntervalSince(lastCatalogAttempt) < 60 { return }
+        }
+        do {
+            let fetched = try await fetchCatalog()
+            checkFavorites(fetched)
+        } catch {
+            if !Task.isCancelled {
+                favoritesCheck = (Date(), "Couldn’t check for new models. Ornetic will retry at the next refresh.")
+            }
+        }
+    }
+
+    private func checkFavorites(_ fetched: ModelCatalogFetcher.FetchResult) {
+        // Recheck the switch after the network request. Never promote a cached result
+        // for a provider that failed this check, or write preferences during a handoff.
+        guard !Task.isCancelled, process?.isRunning == true else { return }
+        do {
+            try GatewayHandoff(vault).ordinary {
+                let current = try vault.read()
+                guard current.autoUpdateT3Favorites == true else { return }
+                let fresh = current.availableCatalog(fetched.modelsByProvider)
+                let settings = vault.isRehearsal ? ModelDefaults(home: vault.root) : ModelDefaults()
+                let result = try settings.upgradeT3Favorites(fresh: fresh)
+                favoritesCheck = (Date(), result)
+            }
+        } catch {
+            let reason = (error as? ModelDefaults.Failure)?.rawValue ?? "Couldn’t update T3 Code favorites."
+            favoritesCheck = (Date(), reason + " Ornetic will retry at the next refresh.")
+        }
     }
 
     private func fetchCatalog() async throws -> ModelCatalogFetcher.FetchResult {
@@ -284,6 +314,7 @@ public actor GatewaySupervisor {
     private func stopCatalog() {
         catalogTimer?.cancel()
         catalogTimer = nil
+        lastCatalogAttempt = nil
         catalogRequest?.cancel()
     }
     private func ended(_ pid:Int32) {
@@ -315,6 +346,10 @@ public actor GatewaySupervisor {
             quotas.append(localAgy)
         }
         view.quotas = quotas
+        if view.autoUpdateT3Favorites {
+            view.t3FavoritesStatus = favoritesCheck?.status
+            view.t3FavoritesCheckedAt = favoritesCheck?.date
+        }
         view.signInPending = challenge != nil
         view.signInStatus = signInStatus
         return view
@@ -402,6 +437,8 @@ public actor GatewaySupervisor {
                     break
                 }
                 let fetched = try await fetchCatalog()
+                // Direct T3 actions already apply their own selection in the app.
+                if r.fields["clientAction"] != "true" { checkFavorites(fetched) }
                 let summary = catalogSummary(fetched, syncCodex: r.fields["syncCodex"] != "false")
                 var reply = ControlReply(try snapshot(includeActivity: false), message: summary)
                 reply.refreshedModels = try vault.read().availableCatalog(fetched.modelsByProvider)
@@ -467,7 +504,14 @@ public actor GatewaySupervisor {
                     let result=try await GatewayRecovery(vault).run(MacRecovery(vault:vault),explicit:true)
                     guard result == .restored else {throw GatewayError.blocked};try want(false);message="Verified the original listener and its startup settings."
                 } else {guard j.phase == .restored else {throw GatewayError.blocked};message="The previous owner is restored."}
-            default: value=try GatewayEditor.edit(r,vault:vault)
+            default:
+                value = try GatewayEditor.edit(r, vault: vault)
+                if r.verb == .configure, let raw = r.fields["autoUpdateT3Favorites"] {
+                    favoritesCheck = nil
+                    if Bool(raw) == true {
+                        Task { await self.automaticRefresh(force: true) }
+                    }
+                }
             }
             let includeActivity = r.fields["includeActivity"] != "false"
             return ControlReply(try snapshot(includeActivity: includeActivity),value:value,message:message)

@@ -3,7 +3,7 @@ import GatewayCore
 @testable import GatewayControl
 
 final class ModelDefaultsTests: XCTestCase {
-    private let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let home = FileManager.default.temporaryDirectory.appendingPathComponent("ornetic-models-" + UUID().uuidString)
     private var store: ModelDefaults { ModelDefaults(home: home) }
     private var claude: URL { home.appendingPathComponent(".claude/settings.json") }
     private var t3: URL { home.appendingPathComponent(".t3/userdata/settings.json") }
@@ -162,6 +162,49 @@ final class ModelDefaultsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: backups.path))
         try write(["favorites": ["unrecognized"]], t3)
         XCTAssertThrowsError(try store.updateT3Favorites(fresh: ["claude": stale], includeNewFamilies: true))
+    }
+
+    func testAutomaticUpdatesWaitForNewVerifiedReleaseAndNeverAddUnstarredFamilies() throws {
+        let newest = "claude-opus-5-7"
+        let hidden = "claude-opus-5-8"
+        let saved = [["provider": "claudeAgent", "model": models[0]],
+                     ["provider": "claudeAgent", "model": models[1], "effort": "high"],
+                     ["provider": "codex", "model": "gpt-6.2-astra"]]
+        let prefs = ["claudeAgent": ["hiddenModels": [hidden]]]
+        let initial: [String: Any] = ["favorites": saved, "providerModelPreferences": prefs,
+                                      "defaultModelSelection": ["instanceId": "claudeAgent", "model": models[0]]]
+        try write(initial, t3)
+        try write(["manifest": ["currentModels": ["claudeAgent": models]]], manifest)
+        let live = ["claude": models + [newest, hidden]]
+        let before = try Data(contentsOf: t3)
+        _ = try store.upgradeT3Favorites(fresh: live)
+        XCTAssertEqual(try Data(contentsOf: t3), before)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backups.path))
+        try write(["manifest": ["currentModels": ["claudeAgent": models + [newest, hidden]]]], manifest)
+        _ = try store.upgradeT3Favorites(fresh: live)
+        var expected = initial
+        expected["favorites"] = [["provider": "claudeAgent", "model": newest, "effort": "high"], saved[2]]
+        XCTAssertEqual(try document(t3), expected as NSDictionary)
+        _ = try store.upgradeT3Favorites(fresh: live)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: backups.path).filter { $0.hasSuffix(".json") }.count, 1)
+        try write(["favorites": []], t3)
+        _ = try store.upgradeT3Favorites(fresh: live)
+        XCTAssertEqual(try document(t3)["favorites"] as? [String], [])
+    }
+
+    func testExistingGatewaysDoNotOptInAndBadConfigurationIsRejected() throws {
+        let old = try JSONDecoder().decode(ControlSnapshot.self, from: Data("{}".utf8))
+        XCTAssertFalse(old.autoUpdateT3Favorites)
+        let vault = try GatewayVault.rehearsal(home)
+        let state = try vault.bootstrap(port: 0)
+        XCTAssertFalse(ControlSnapshot(image: state).autoUpdateT3Favorites)
+        XCTAssertThrowsError(try GatewayEditor.edit(.init(.configure, revision: state.revision,
+                                                         fields: ["autoUpdateT3Favorites": "maybe"]), vault: vault))
+        _ = try GatewayEditor.edit(.init(.configure, revision: state.revision, fields: ["autoUpdateT3Favorites": "true"]), vault: vault)
+        XCTAssertTrue(ControlSnapshot(image: try vault.read()).autoUpdateT3Favorites)
+        XCTAssertThrowsError(try GatewayEditor.edit(.init(.configure, revision: state.revision,
+                                                         fields: ["autoUpdateT3Favorites": "false"]), vault: vault))
+        XCTAssertTrue(try vault.read().autoUpdateT3Favorites == true)
     }
 
     func testCatalogRespectsAccountListsEvenAfterRefresh() throws {

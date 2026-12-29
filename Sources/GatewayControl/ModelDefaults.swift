@@ -20,7 +20,7 @@ struct ModelRelease: Equatable {
     }
 }
 
-/// The local app owns these edits. The background catalog job never writes client preferences.
+/// Explicit client edits and opt-in upgrades of existing T3 favorites.
 public struct ModelDefaults: Sendable {
     public enum Failure: String, LocalizedError {
         case unavailable = "Couldn’t verify local settings. Check the settings file and its permissions."
@@ -146,6 +146,14 @@ public struct ModelDefaults: Sendable {
     /// The server preference file owns favorites for local T3 instances. The separate
     /// client preferences can contain an older list and must not be copied over it.
     public func updateT3Favorites(fresh: [String: [String]], includeNewFamilies: Bool) throws -> String {
+        try editFavorites(fresh: fresh, includeNewFamilies: includeNewFamilies, onlyUpgrades: false)
+    }
+
+    func upgradeT3Favorites(fresh: [String: [String]]) throws -> String {
+        try editFavorites(fresh: fresh, includeNewFamilies: false, onlyUpgrades: true)
+    }
+
+    private func editFavorites(fresh: [String: [String]], includeNewFamilies: Bool, onlyUpgrades: Bool) throws -> String {
         let (bytes, original) = try read(t3)
         var doc = original
         guard doc["favorites"] == nil || doc["favorites"] is [Document] else { throw Failure.unavailable }
@@ -184,7 +192,8 @@ public struct ModelDefaults: Sendable {
                     favorites[keep]["model"] = latest
                     added += 1
                     removed += 1
-                } else if latest != newest {
+                } else if onlyUpgrades || latest != newest {
+                    // A scheduled check without a new release must leave manually added older copies alone.
                     continue
                 }
                 for index in matches.reversed() where index != keep {

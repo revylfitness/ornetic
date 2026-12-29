@@ -306,7 +306,7 @@ import GatewayCore
         working=true; defer {working=false}
         var reply=await GatewayClientConnection.perform(r)
         // A slow provider lookup must never restart a healthy service or disconnect its clients.
-        if r.verb != .refreshModels, (reply.snapshot == nil || reply.error == GatewayError.unauthorized.rawValue), !isDemo, GatewayRegistration.installed {
+        if r.verb != .refreshModels, r.fields["autoUpdateT3Favorites"] == nil, (reply.snapshot == nil || reply.error == GatewayError.unauthorized.rawValue), !isDemo, GatewayRegistration.installed {
             if (try? GatewayRegistration.reload()) != nil {
                 try? await Task.sleep(for: .milliseconds(500))
                 reply = await GatewayClientConnection.perform(r)
@@ -437,7 +437,7 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
             if remoteMode {TextField("Private HTTPS base URL",text:$remote,prompt:Text("https://models.example.com/team"))}
         }
         if !demo && !remoteMode && state.configured {
-            GatewayModelDefaults(port: state.runningPort ?? state.port, models: state.claudeModels, showClaude: false, send: send)
+            GatewayModelDefaults(state: state, showClaude: false, send: send)
         }
         if !profileMode {
             Section {
@@ -774,7 +774,7 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
                 Text("The Local API refreshes on launch and every six hours while running. Refresh Models also backs up and syncs the local Codex catalog.")
             }.disabled(!state.configured)
             if !demo && state.configured {
-                GatewayModelDefaults(port: state.runningPort ?? state.port, models: state.claudeModels, showClaude: true, send: send)
+                GatewayModelDefaults(state: state, showClaude: true, send: send)
             }
             Section {Button("Manage Other Instances…"){which = .instances}}
             Section("Model aliases"){

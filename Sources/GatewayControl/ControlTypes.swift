@@ -54,6 +54,9 @@ public struct ControlSnapshot: Codable, Sendable {
     public var catalogCounts: [String: Int] = [:]
     public var claudeModels: [String] = []
     public var catalogUpdatedAt: Date?
+    public var autoUpdateT3Favorites = false
+    public var t3FavoritesStatus: String?
+    public var t3FavoritesCheckedAt: Date?
     public var signInPending = false
     public var signInStatus: String?
     public var activity: [GatewayReceipt] = []
@@ -91,6 +94,9 @@ public struct ControlSnapshot: Codable, Sendable {
         catalogCounts = try c.decodeIfPresent([String: Int].self, forKey: .catalogCounts) ?? [:]
         claudeModels = try c.decodeIfPresent([String].self, forKey: .claudeModels) ?? []
         catalogUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .catalogUpdatedAt)
+        autoUpdateT3Favorites = try c.decodeIfPresent(Bool.self, forKey: .autoUpdateT3Favorites) ?? false
+        t3FavoritesStatus = try c.decodeIfPresent(String.self, forKey: .t3FavoritesStatus)
+        t3FavoritesCheckedAt = try c.decodeIfPresent(Date.self, forKey: .t3FavoritesCheckedAt)
         signInPending = try c.decodeIfPresent(Bool.self, forKey: .signInPending) ?? false
         signInStatus = try c.decodeIfPresent(String.self, forKey: .signInStatus)
         activity = try c.decodeIfPresent([GatewayReceipt].self, forKey: .activity) ?? []
@@ -128,6 +134,7 @@ public struct ControlSnapshot: Codable, Sendable {
         catalogCounts = s.catalogModels?.mapValues(\.count) ?? [:]
         claudeModels = s.availableCatalog(s.catalogModels ?? [:])["claude"] ?? []
         catalogUpdatedAt = s.catalogUpdatedAt
+        autoUpdateT3Favorites = s.autoUpdateT3Favorites == true
     }
 }
 public struct ControlReply: Codable, Sendable {
@@ -162,6 +169,10 @@ public enum GatewayEditor {
                     guard let flag = Bool(raw) else { throw GatewayError.invalid }
                     s.disableCooling = flag
                     if !flag && (s.retryRounds ?? 0) > 0 { s.retryRounds = 0 }
+                }
+                if let raw = f["autoUpdateT3Favorites"] {
+                    guard let flag = Bool(raw) else { throw GatewayError.invalid }
+                    s.autoUpdateT3Favorites = flag
                 }
                 if let raw = f["modelLevelCooling"] { guard let flag = Bool(raw) else { throw GatewayError.invalid }; s.modelLevelCooling = flag }
                 if let raw = f["sessionAffinity"] { guard let flag = Bool(raw) else { throw GatewayError.invalid }; s.sessionAffinity = flag }

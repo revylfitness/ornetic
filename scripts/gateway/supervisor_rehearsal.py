@@ -27,7 +27,16 @@ def run():
         try:
             call("start");running=wait(lambda s:s["state"]=="Running")
             assert request(running["runningPort"],"/v1/models","fixture-model")[0]==200
+            local = directory / ".t3" / "userdata"
+            local.mkdir(parents=True)
+            settings = local / "settings.json"
+            initial = {"favorites": [{"provider": "claudeAgent", "model": "claude-opus-5-5"}],
+                       "defaultModelSelection": {"instanceId": "claudeAgent", "model": "claude-opus-5-5"}}
+            settings.write_text(json.dumps(initial))
+            (local / "model-manifest.json").write_text(json.dumps({"manifest": {"currentModels": {
+                "claudeAgent": ["claude-opus-5-6", "claude-sonnet-5-6"], "codex": ["gpt-6.1-sol"]}}}))
             launch = call("refreshModels", {"onLaunch": "true"})["snapshot"]
+            assert not launch["autoUpdateT3Favorites"] and json.loads(settings.read_text()) == initial
             assert launch["catalogCounts"] == {"claude": 2, "codex": 1}
             assert "claude-opus-5-6" in launch["claudeModels"]
             assert call("refreshModels", {"onLaunch": "true"})["snapshot"]["revision"] == launch["revision"]
@@ -35,10 +44,24 @@ def run():
             partial = call("refreshModels", {"syncCodex": "false"})
             assert partial["refreshedModels"] == {"codex": ["gpt-6.1-sol"]}
             assert partial["snapshot"]["claudeModels"] == launch["claudeModels"]
+            call("configure", {"autoUpdateT3Favorites": "true"}, partial["snapshot"]["revision"])
+            checked = wait(lambda s: "t3FavoritesCheckedAt" in s)
+            assert "Skipped Claude" in checked["t3FavoritesStatus"] and json.loads(settings.read_text()) == initial
             stub.catalog_outage = False
             print("PASS launch catalog, duplicate suppression and partial outage retaining cached models")
             old=ready();proc.kill();proc.wait(5)
             proc=start("first");wait(lambda s:s["state"]=="Running" and s.get("generation")!=old["generation"])
+            check = call("refreshModels", {"onLaunch": "true"})["snapshot"]
+            assert check["autoUpdateT3Favorites"] and "Added 1" in check["t3FavoritesStatus"]
+            assert json.loads(settings.read_text()) == dict(initial, favorites=[{"provider": "claudeAgent", "model": "claude-opus-5-6"}])
+            backups = directory / "Library/Application Support/ProfileDeck/Model Backups"
+            copies = list(backups.glob("t3-*.json"))
+            assert len(copies) == 1 and json.loads(copies[0].read_text()) == initial
+            call("configure", {"autoUpdateT3Favorites": "false"}, check["revision"])
+            settings.write_text(json.dumps(initial))
+            disabled = call("refreshModels", {"syncCodex": "false"})["snapshot"]
+            assert not disabled["autoUpdateT3Favorites"] and json.loads(settings.read_text()) == initial
+            print("PASS opt-in favorites, failed provider isolation, restart upgrade, backup and opt-out")
             # A killed supervisor loses the private pipe, so its former child cannot become an orphaned second owner.
             for i in range(3):
                 old=ready();os.kill(old["pid"],signal.SIGKILL)

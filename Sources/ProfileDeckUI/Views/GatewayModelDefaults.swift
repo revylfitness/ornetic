@@ -3,8 +3,9 @@ import GatewayControl
 
 /// Settings for the two local clients. Catalog refreshes alone never change either client's defaults.
 struct GatewayModelDefaults: View {
-    let port: Int
-    let models: [String]
+    let state: ControlSnapshot
+    private var port: Int { state.runningPort ?? state.port }
+    private var models: [String] { state.claudeModels }
     let showClaude: Bool
     let send: (ControlRequest) async -> ControlReply
 
@@ -48,6 +49,24 @@ struct GatewayModelDefaults: View {
             }
             Section {
                 if let t3Model { LabeledContent("New threads", value: t3Model) }
+                VStack(alignment: .leading, spacing: 5) {
+                    Toggle("Automatically update T3 Code favorites", isOn: Binding(
+                        get: { state.autoUpdateT3Favorites }, set: setAutomaticFavorites
+                    ))
+                    .accessibilityIdentifier("gateway.models.autoFavorites")
+                    .disabled(updating)
+                    Text("Checks starred Claude and Codex families at launch and every six hours while the Local API runs.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if state.autoUpdateT3Favorites {
+                        if let checked = state.t3FavoritesCheckedAt, let status = state.t3FavoritesStatus {
+                            Text("Last check \(checked.formatted(date: .abbreviated, time: .shortened)). \(status)")
+                                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        } else {
+                            Text(state.runningPort == nil ? "Waiting for the Local API to start." : "Checking for new releases…")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 HStack {
                     Button("Update T3 Code Defaults") { updateT3(.defaults) }
                         .accessibilityIdentifier("gateway.models.updateT3")
@@ -57,7 +76,7 @@ struct GatewayModelDefaults: View {
                         .disabled(updating)
                     if updating { ProgressView().controlSize(.small) }
                 }
-                Toggle("Include model families I haven’t favorited yet", isOn: $includeNewFamilies)
+                Toggle("Include new families in manual updates", isOn: $includeNewFamilies)
                     .toggleStyle(.checkbox)
                     .accessibilityIdentifier("gateway.models.includeNewFamilies")
                     .disabled(updating)
@@ -92,6 +111,18 @@ struct GatewayModelDefaults: View {
         loadDefaults()
     }
 
+    private func setAutomaticFavorites(_ enabled: Bool) {
+        guard !updating else { return }
+        updating = true
+        t3Note = ""
+        Task {
+            defer { updating = false }
+            let reply = await send(.init(.configure, revision: state.revision,
+                                         fields: ["autoUpdateT3Favorites": String(enabled)]))
+            if let error = reply.error { t3Note = error }
+        }
+    }
+
     private enum T3Action { case defaults, favorites }
 
     private func updateT3(_ action: T3Action) {
@@ -101,7 +132,7 @@ struct GatewayModelDefaults: View {
         t3Note = ""
         Task {
             defer { updating = false; loadDefaults() }
-            let result = await send(.init(.refreshModels, fields: ["syncCodex": "false"]))
+            let result = await send(.init(.refreshModels, fields: ["syncCodex": "false", "clientAction": "true"]))
             guard result.error == nil, let fresh = result.refreshedModels, !fresh.isEmpty else {
                 t3Note = result.error ?? result.message ?? "Couldn’t verify the latest models."
                 return

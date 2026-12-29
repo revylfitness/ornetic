@@ -127,6 +127,8 @@ public struct GatewayImage: Codable, Sendable {
     public var retryMaxInterval: Int?
     public var catalogModels: [String: [String]]?
     public var catalogUpdatedAt: Date?
+    /// Only an explicit opt-in permits background changes to local T3 favorites.
+    public var autoUpdateT3Favorites: Bool?
     // nil retains HTTP-only behavior for existing vaults. An explicitly
     // configured Responses WebSocket is independent of streamed HTTP.
     public var responsesSocketCompression: Bool?
