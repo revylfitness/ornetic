@@ -11,6 +11,7 @@ struct GatewayModelDefaults: View {
     @State private var pins: [String: String]?
     @State private var t3Model: String?
     @State private var updating = false
+    @State private var includeNewFamilies = false
     @State private var claudeNote = ""
     @State private var t3Note = ""
 
@@ -48,16 +49,23 @@ struct GatewayModelDefaults: View {
             Section {
                 if let t3Model { LabeledContent("New threads", value: t3Model) }
                 HStack {
-                    Button("Update T3 Code Defaults") { updateT3() }
+                    Button("Update T3 Code Defaults") { updateT3(.defaults) }
                         .accessibilityIdentifier("gateway.models.updateT3")
                         .disabled(updating || t3Model == nil)
+                    Button("Update T3 Code Favorites") { updateT3(.favorites) }
+                        .accessibilityIdentifier("gateway.models.updateFavorites")
+                        .disabled(updating)
                     if updating { ProgressView().controlSize(.small) }
                 }
+                Toggle("Include model families I haven’t favorited yet", isOn: $includeNewFamilies)
+                    .toggleStyle(.checkbox)
+                    .accessibilityIdentifier("gateway.models.includeNewFamilies")
+                    .disabled(updating)
                 if !t3Note.isEmpty { Text(t3Note).foregroundStyle(.secondary).textSelection(.enabled) }
             } header: {
                 Text("T3 Code")
             } footer: {
-                Text("Checks for a newer model in the same family on this Mac. Existing threads, favorites and project settings stay as they are.")
+                Text("Update the default for new threads or replace older Claude and Codex favorites in each family. Hidden models won’t be added.")
             }
         }
         .task(id: port) { loadDefaults() }
@@ -70,7 +78,10 @@ struct GatewayModelDefaults: View {
             catch { pins = nil; claudeNote = error.localizedDescription }
         }
         do { t3Model = try defaults.t3Default() }
-        catch { t3Model = nil; t3Note = error.localizedDescription }
+        catch {
+            t3Model = nil
+            if t3Note.isEmpty { t3Note = error.localizedDescription }
+        }
     }
 
     private func choose(_ family: String, _ version: String?, expected: String?) {
@@ -81,8 +92,11 @@ struct GatewayModelDefaults: View {
         loadDefaults()
     }
 
-    private func updateT3() {
-        guard let expected = t3Model, !updating else { return }
+    private enum T3Action { case defaults, favorites }
+
+    private func updateT3(_ action: T3Action) {
+        guard !updating else { return }
+        let expected = t3Model, includeNew = includeNewFamilies
         updating = true
         t3Note = ""
         Task {
@@ -92,8 +106,15 @@ struct GatewayModelDefaults: View {
                 t3Note = result.error ?? result.message ?? "Couldn’t verify the latest models."
                 return
             }
-            do { t3Note = try ModelDefaults().updateT3(expected: expected, fresh: fresh) }
-            catch { t3Note = error.localizedDescription }
+            do {
+                switch action {
+                case .defaults:
+                    guard let expected else { throw ModelDefaults.Failure.noDefault }
+                    t3Note = try ModelDefaults().updateT3(expected: expected, fresh: fresh)
+                case .favorites:
+                    t3Note = try ModelDefaults().updateT3Favorites(fresh: fresh, includeNewFamilies: includeNew)
+                }
+            } catch { t3Note = error.localizedDescription }
         }
     }
 }

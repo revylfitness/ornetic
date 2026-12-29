@@ -51,4 +51,6 @@ Under **Claude Code defaults**, choose **Use latest available model** for a fami
 
 Under **Service Settings** or **T3 Code Hub**, click **Update T3 Code Defaults** to upgrade the default for new threads. Ornetic checks the live provider catalog and T3's local manifest for a newer stable model in the same family. It skips hidden releases and never downgrades. The button supports the built-in Claude and Codex instances on this Mac. Existing threads, project overrides, favorites and other providers keep their settings.
 
+Click **Update T3 Code Favorites** to replace older Claude and Codex favorites with the newest verified release in each starred family. If the newest version is already starred, the shortcut keeps that entry and removes older copies. Check **Include model families I haven’t favorited yet** to add other current families at the end. The shortcut skips hidden releases and providers that did not answer, and leaves the default for new threads alone.
+
 Only a manual selection changes client defaults. Ornetic saves private copies of the previous settings in `~/Library/Application Support/ProfileDeck/Model Backups`. These files can contain credentials. Keep them private.

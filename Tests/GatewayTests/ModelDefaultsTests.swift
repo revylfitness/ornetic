@@ -104,6 +104,66 @@ final class ModelDefaultsTests: XCTestCase {
         XCTAssertEqual(try store.t3Default(), ids[0])
     }
 
+    func testFavoritesUpgradeInPlaceAndReuseExistingTargetWithoutDuplicates() throws {
+        let current = ["claudeAgent": ["claude-opus-5-9", "claude-opus-5-10", "claude-sonnet-5-6", "claude-haiku-5-5"],
+                       "codex": ["gpt-6.3-astra", "gpt-6.2-sol"]]
+        try write(["manifest": ["currentModels": current]], manifest)
+        let live = ["claude": current["claudeAgent"]!, "codex": current["codex"]!]
+        let unrelated = ["provider": "opencode", "model": "claude-opus-5-5"]
+        let pinned = ["provider": "claudeAgent", "model": "claude-haiku-4-5-20251001"]
+        let existing = ["provider": "codex", "model": "gpt-6.3-astra", "effort": "high"]
+        let items = [["provider": "claudeAgent", "model": "claude-sonnet-5"], unrelated,
+                     ["provider": "claudeAgent", "model": "claude-opus-5-5", "option": "keep"],
+                     ["provider": "codex", "model": "gpt-6.2-astra"],
+                     ["provider": "claudeAgent", "model": "claude-sonnet-5-5"], pinned, existing]
+        var doc: [String: Any] = ["favorites": items, "defaultModelSelection": ["model": "claude-opus-5-5"],
+                                  "providerModelPreferences": ["claudeAgent": ["modelOrder": ["claude-sonnet-5"]]]]
+        try write(doc, t3)
+        let before = try Data(contentsOf: t3)
+        _ = try store.updateT3Favorites(fresh: live, includeNewFamilies: false)
+        doc["favorites"] = [unrelated, ["provider": "claudeAgent", "model": "claude-opus-5-10", "option": "keep"],
+                            ["provider": "claudeAgent", "model": "claude-sonnet-5-6"], pinned, existing]
+        XCTAssertEqual(try document(t3), doc as NSDictionary)
+        let updated = try Data(contentsOf: t3)
+        _ = try store.updateT3Favorites(fresh: live, includeNewFamilies: false)
+        XCTAssertEqual(try Data(contentsOf: t3), updated)
+        let copies = try FileManager.default.contentsOfDirectory(at: backups, includingPropertiesForKeys: nil).filter { $0.pathExtension == "json" }
+        XCTAssertEqual(copies.count, 1)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(copies.first)), before)
+    }
+
+    func testFavoritesCanAppendVerifiedNewFamiliesWithNoDefault() throws {
+        let supported = ["claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5",
+                         "claude-opus-6-preview", "claude-fable-5-2"]
+        try write(["manifest": ["currentModels": ["claudeAgent": supported, "codex": ["gpt-6.3-astra"]]]], manifest)
+        try write(["providerModelPreferences": ["claudeAgent": ["hiddenModels": ["claude-haiku-5-5"]]]], t3)
+        let fresh = ["claude": Array(supported.dropLast()) + ["claude-opus-7"]]
+        _ = try store.updateT3Favorites(fresh: fresh, includeNewFamilies: false)
+        XCTAssertNil(try document(t3)["favorites"])
+        _ = try store.updateT3Favorites(fresh: fresh, includeNewFamilies: true)
+        XCTAssertEqual(try document(t3)["favorites"] as? [[String: String]],
+                       [["provider": "claudeAgent", "model": "claude-opus-5-6"],
+                        ["provider": "claudeAgent", "model": "claude-sonnet-5-6"]])
+    }
+
+    func testFavoritesProtectNewerVersionsOfflineProvidersAndCustomEntries() throws {
+        let stale = ["claude-opus-5-5", "claude-sonnet-5-6"]
+        try write(["manifest": ["currentModels": ["claudeAgent": stale, "codex": ["gpt-6.3-astra"]]]], manifest)
+        let saved = [["provider": "codex", "model": "gpt-6.2-astra"],
+                     ["provider": "claudeAgent", "model": "claude-opus-5-6"],
+                     ["provider": "claudeAgent", "model": "my-custom-model"],
+                     ["provider": "claudeAgent_work", "model": "claude-sonnet-5-5"]]
+        try write(["favorites": saved], t3)
+        let before = try Data(contentsOf: t3)
+        XCTAssertThrowsError(try store.updateT3Favorites(fresh: [:], includeNewFamilies: true))
+        let summary = try store.updateT3Favorites(fresh: ["claude": stale], includeNewFamilies: false)
+        XCTAssertTrue(summary.contains("Skipped Codex"))
+        XCTAssertEqual(try Data(contentsOf: t3), before)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backups.path))
+        try write(["favorites": ["unrecognized"]], t3)
+        XCTAssertThrowsError(try store.updateT3Favorites(fresh: ["claude": stale], includeNewFamilies: true))
+    }
+
     func testCatalogRespectsAccountListsEvenAfterRefresh() throws {
         var image = GatewayImage()
         image.catalogModels = ["claude": models]
