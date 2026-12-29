@@ -305,7 +305,8 @@ import GatewayCore
         guard !isDemo,GatewayRegistration.enabled else {return .init(error:"Set up the Local API in the installed Ornetic app first.")}
         working=true; defer {working=false}
         var reply=await GatewayClientConnection.perform(r)
-        if (reply.snapshot == nil || reply.error == GatewayError.unauthorized.rawValue), !isDemo, GatewayRegistration.installed {
+        // A slow provider lookup must never restart a healthy service or disconnect its clients.
+        if r.verb != .refreshModels, (reply.snapshot == nil || reply.error == GatewayError.unauthorized.rawValue), !isDemo, GatewayRegistration.installed {
             if (try? GatewayRegistration.reload()) != nil {
                 try? await Task.sleep(for: .milliseconds(500))
                 reply = await GatewayClientConnection.perform(r)
@@ -434,6 +435,9 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
         Section {
             Picker("T3 environment",selection:$remoteMode){ Text("This Mac").tag(false);Text("Private HTTPS").tag(true) }
             if remoteMode {TextField("Private HTTPS base URL",text:$remote,prompt:Text("https://models.example.com/team"))}
+        }
+        if !demo && !remoteMode && state.configured {
+            GatewayModelDefaults(port: state.runningPort ?? state.port, models: state.claudeModels, showClaude: false, send: send)
         }
         if !profileMode {
             Section {
@@ -767,8 +771,11 @@ private enum GatewaySheet: String, Identifiable { case hub, connect, clients, ac
             } header: {
                 Text("Model catalog")
             } footer: {
-                Text("Fetches live Claude and Codex model lists and updates Codex’s local model catalog after saving a backup.")
+                Text("The Local API refreshes on launch and every six hours while running. Refresh Models also backs up and syncs the local Codex catalog.")
             }.disabled(!state.configured)
+            if !demo && state.configured {
+                GatewayModelDefaults(port: state.runningPort ?? state.port, models: state.claudeModels, showClaude: true, send: send)
+            }
             Section {Button("Manage Other Instances…"){which = .instances}}
             Section("Model aliases"){
                 ForEach(state.aliases.keys.sorted(),id:\.self){ k in HStack{ Text(k);Spacer();Text(state.aliases[k]?.model ?? ""); Button("Remove"){invoke(.removeAlias,["name":k])} }}

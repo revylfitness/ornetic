@@ -7,6 +7,7 @@ public enum GatewayCLI {
         let port:Int, runningPort:Int?, generation:String?, instance:String?
         let policy:String, sessionAffinity:Bool, modelLevelCooling:Bool
         let accounts:Int, modelKeys:Int
+        let catalogCounts: [String: Int], catalogUpdatedAt: String?
     }
     public static func run(_ args:[String]) async -> Int32 {
         if args == ["status","--json"] {
@@ -17,7 +18,8 @@ public enum GatewayCLI {
             let value=Status(state:s.state,session:GatewayPlatform.sessionEpoch,configured:s.configured,atLogin:s.atLogin,
                 port:s.port,runningPort:s.runningPort,generation:s.generation,instance:s.instance,
                 policy:s.policy.rawValue,sessionAffinity:s.sessionAffinity,modelLevelCooling:s.modelLevelCooling,
-                accounts:s.accounts.count,modelKeys:s.clients.count)
+                accounts:s.accounts.count,modelKeys:s.clients.count,
+                catalogCounts:s.catalogCounts,catalogUpdatedAt:s.catalogUpdatedAt?.ISO8601Format())
             guard let data=try? JSONEncoder().encode(value) else {return 1}
             print(String(decoding:data,as:UTF8.self));return 0
         }

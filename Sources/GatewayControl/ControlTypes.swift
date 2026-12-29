@@ -52,6 +52,7 @@ public struct ControlSnapshot: Codable, Sendable {
     public var modelCooldowns: [String: [String: Date]] = [:]
     public var quotas: [AccountQuota] = []
     public var catalogCounts: [String: Int] = [:]
+    public var claudeModels: [String] = []
     public var catalogUpdatedAt: Date?
     public var signInPending = false
     public var signInStatus: String?
@@ -88,6 +89,7 @@ public struct ControlSnapshot: Codable, Sendable {
         modelCooldowns = try c.decodeIfPresent([String: [String: Date]].self, forKey: .modelCooldowns) ?? [:]
         quotas = try c.decodeIfPresent([AccountQuota].self, forKey: .quotas) ?? []
         catalogCounts = try c.decodeIfPresent([String: Int].self, forKey: .catalogCounts) ?? [:]
+        claudeModels = try c.decodeIfPresent([String].self, forKey: .claudeModels) ?? []
         catalogUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .catalogUpdatedAt)
         signInPending = try c.decodeIfPresent(Bool.self, forKey: .signInPending) ?? false
         signInStatus = try c.decodeIfPresent(String.self, forKey: .signInStatus)
@@ -124,11 +126,14 @@ public struct ControlSnapshot: Codable, Sendable {
         }
         modelCooldowns = activeModelCooldowns
         catalogCounts = s.catalogModels?.mapValues(\.count) ?? [:]
+        claudeModels = s.availableCatalog(s.catalogModels ?? [:])["claude"] ?? []
         catalogUpdatedAt = s.catalogUpdatedAt
     }
 }
 public struct ControlReply: Codable, Sendable {
     public var snapshot: ControlSnapshot?
+    /// Only providers that answered this request can supply an automatic T3 update.
+    public var refreshedModels: [String: [String]]?
     public var value: String?
     public var etag:String?
     public var preview:EasyPreview?
@@ -255,5 +260,16 @@ public enum GatewayEditor {
             }
         }
         return reveal
+    }
+}
+
+extension GatewayImage {
+    func availableCatalog(_ catalog: [String: [String]]) -> [String: [String]] {
+        catalog.reduce(into: [:]) { result, entry in
+            let eligible = accounts.filter { $0.enabled && $0.provider.rawValue == entry.key }
+            result[entry.key] = entry.value.filter { model in
+                eligible.contains { $0.models?.contains(model) ?? true }
+            }
+        }
     }
 }

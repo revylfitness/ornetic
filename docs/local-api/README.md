@@ -42,3 +42,13 @@ While the gateway is running, it checks for an account due for renewal every 15 
 - **A quota check returned HTTP 429.** The usage display was rate-limited. This alone does not require a new sign-in.
 
 If renewal fails before a model request is sent, the gateway tries another eligible account within the existing routing and pinning rules. With request activity enabled, filter **Request Activity** by `oauth.refresh` to see the account, time and failure category. These entries exclude provider response bodies and credentials and do not count toward model usage.
+
+## Model updates
+
+The running Local API checks Claude and Codex when it starts, when the installed app opens and every six hours. Launches within a minute share the recent check. The service keeps the last catalog for a provider that cannot be reached. Check the last successful update with `pdctl gateway status --json`. For a manual check, use **Local API → Service Settings → Refresh Models** or `pdctl gateway models`. A manual refresh also backs up and syncs a configured Codex catalog.
+
+Under **Claude Code defaults**, choose **Use latest available model** for a family to let Claude Code resolve its built-in shortcut in new sessions. Select a specific version to pin it. This edits the default Claude Code profile on this Mac only when it points to the local gateway. Explicit session models, the profile's startup model, custom aliases and dated snapshots stay in place.
+
+Under **Service Settings** or **T3 Code Hub**, click **Update T3 Code Defaults** to upgrade the default for new threads. Ornetic checks the live provider catalog and T3's local manifest for a newer stable model in the same family. It skips hidden releases and never downgrades. The button supports the built-in Claude and Codex instances on this Mac. Existing threads, project overrides, favorites and other providers keep their settings.
+
+Only a manual selection changes client defaults. Ornetic saves private copies of the previous settings in `~/Library/Application Support/ProfileDeck/Model Backups`. These files can contain credentials. Keep them private.

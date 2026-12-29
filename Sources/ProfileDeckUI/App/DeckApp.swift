@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import ProfileKit
 import DeckPresenter
+import GatewayControl
 
 public struct DeckApp: App {
     @State private var model: AppModel
@@ -201,6 +202,11 @@ final class DeckDelegate: NSObject, NSApplicationDelegate {
         // told too.
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { DeckDelegate.model?.macWoke() }
+        }
+        if !model.deps.isDemo, GatewayRegistration.enabled {
+            Task {
+                _ = await GatewayClientConnection.perform(.init(.refreshModels, fields: ["onLaunch": "true", "includeActivity": "false"]))
+            }
         }
         model.loginAtLaunch(login: login)
         Task { await model.start(deferCodex: Self.menuBarOn && noWindow) }

@@ -27,6 +27,16 @@ def run():
         try:
             call("start");running=wait(lambda s:s["state"]=="Running")
             assert request(running["runningPort"],"/v1/models","fixture-model")[0]==200
+            launch = call("refreshModels", {"onLaunch": "true"})["snapshot"]
+            assert launch["catalogCounts"] == {"claude": 2, "codex": 1}
+            assert "claude-opus-5-6" in launch["claudeModels"]
+            assert call("refreshModels", {"onLaunch": "true"})["snapshot"]["revision"] == launch["revision"]
+            stub.catalog_outage = True
+            partial = call("refreshModels", {"syncCodex": "false"})
+            assert partial["refreshedModels"] == {"codex": ["gpt-6.1-sol"]}
+            assert partial["snapshot"]["claudeModels"] == launch["claudeModels"]
+            stub.catalog_outage = False
+            print("PASS launch catalog, duplicate suppression and partial outage retaining cached models")
             old=ready();proc.kill();proc.wait(5)
             proc=start("first");wait(lambda s:s["state"]=="Running" and s.get("generation")!=old["generation"])
             # A killed supervisor loses the private pipe, so its former child cannot become an orphaned second owner.

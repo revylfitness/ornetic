@@ -152,8 +152,37 @@ public actor GatewaySupervisor {
         }
         vault.saveQuotas(Array(cachedQuotas.values))
     }
-    private func refreshModelCatalog(syncCodex: Bool) async throws -> String {
-        let img = try vault.read()
+    private var catalogTimer: Task<Void, Never>?
+    private var catalogRequest: Task<ModelCatalogFetcher.FetchResult, Error>?
+    private var lastCatalogAttempt: Date?
+
+    private func scheduleCatalog() {
+        guard !vault.isRehearsal else { return }
+        catalogTimer?.cancel()
+        catalogTimer = Task { [weak self] in
+            await CatalogSchedule.run {
+                await self?.automaticRefresh()
+            }
+        }
+    }
+
+    private func automaticRefresh() async {
+        guard process?.isRunning == true, !Task.isCancelled, catalogRequest == nil,
+              lastCatalogAttempt.map({ Date().timeIntervalSince($0) >= 60 }) ?? true else { return }
+        _ = try? await fetchCatalog()
+    }
+
+    private func fetchCatalog() async throws -> ModelCatalogFetcher.FetchResult {
+        if let catalogRequest { return try await catalogRequest.value }
+        let request = Task { try await self.loadCatalog() }
+        catalogRequest = request
+        lastCatalogAttempt = Date()
+        defer { catalogRequest = nil }
+        return try await request.value
+    }
+
+    private func loadCatalog() async throws -> ModelCatalogFetcher.FetchResult {
+        let img = try GatewayHandoff(vault).ordinary { try vault.read() }
         let client = try transport()
         let oauthHelper = try oauth()
         var grants = img.grants
@@ -163,16 +192,23 @@ public actor GatewaySupervisor {
             }
         }
         let fetched = await ModelCatalogFetcher.fetch(accounts: img.accounts, grants: grants, transport: client)
-        guard !fetched.modelsByProvider.isEmpty else {
-            return fetched.errors.isEmpty ? "No enabled Claude or Codex accounts to query." : fetched.errors.joined(separator: " ")
-        }
+        try Task.checkCancellation()
+        guard !fetched.modelsByProvider.isEmpty else { return fetched }
         try vault.change { s in
+            guard s.accounts == img.accounts else { throw GatewayError.conflict }
             var merged = s.catalogModels ?? [:]
             for (provider, models) in fetched.modelsByProvider {
                 merged[provider] = models
             }
             s.catalogModels = merged
             s.catalogUpdatedAt = Date()
+        }
+        return fetched
+    }
+
+    private func catalogSummary(_ fetched: ModelCatalogFetcher.FetchResult, syncCodex: Bool) -> String {
+        guard !fetched.modelsByProvider.isEmpty else {
+            return fetched.errors.isEmpty ? "No enabled Claude or Codex accounts to query." : fetched.errors.joined(separator: " ")
         }
         var parts: [String] = []
         if let c = fetched.modelsByProvider[GatewayProvider.claude.rawValue] { parts.append("\(c.count) Claude") }
@@ -243,9 +279,16 @@ public actor GatewaySupervisor {
         do { if !vault.isRehearsal { try writer?.write(contentsOf:secret) } }
         catch { p.terminate(); throw GatewayError.locked }
         explanation=nil
+        scheduleCatalog()
+    }
+    private func stopCatalog() {
+        catalogTimer?.cancel()
+        catalogTimer = nil
+        catalogRequest?.cancel()
     }
     private func ended(_ pid:Int32) {
         guard process?.processIdentifier == pid else { return }; process=nil; try? writer?.close(); writer=nil
+        stopCatalog()
         guard saved()?.running == true else { return }
         failures=failures.filter { Date().timeIntervalSince($0)<60 }; failures.append(Date())
         if failures.count >= 3 { try? want(false); explanation="The service stopped three times. Check the port, then restart."; return }
@@ -354,8 +397,15 @@ public actor GatewaySupervisor {
             case .fetchQuotas:
                 try await fetchAllQuotas()
             case .refreshModels:
-                let syncCodex = r.fields["syncCodex"] != "false"
-                message = try await refreshModelCatalog(syncCodex: syncCodex)
+                if r.fields["onLaunch"] == "true" {
+                    await automaticRefresh()
+                    break
+                }
+                let fetched = try await fetchCatalog()
+                let summary = catalogSummary(fetched, syncCodex: r.fields["syncCodex"] != "false")
+                var reply = ControlReply(try snapshot(includeActivity: false), message: summary)
+                reply.refreshedModels = try vault.read().availableCatalog(fetched.modelsByProvider)
+                return reply
             case .renewAccount:
                 guard let id=r.fields["id"],try vault.read().revision==r.revision else {throw GatewayError.conflict}
                 do {
@@ -383,6 +433,7 @@ public actor GatewaySupervisor {
                 _ = try vault.read(); failures=[]; try want(true)
                 do { try spawn() } catch { try want(false); throw error }
             case .stop:
+                stopCatalog()
                 if vault.exists { try want(false) }; launchTask?.cancel(); explanation=nil
                 if let p=process,p.isRunning { p.terminate() }; try? writer?.close(); writer=nil
             case .revealKey:
@@ -400,6 +451,7 @@ public actor GatewaySupervisor {
             case .importEasy:
                 guard !vault.isRehearsal else { throw GatewayError.blocked }
                 let overridePort = r.fields["port"].flatMap(Int.init)
+                stopCatalog()
                 if let p = process, p.isRunning { p.terminate(); process = nil; try? writer?.close(); writer = nil }
                 let imported = try EasySource(EasySource.installedRoot).importDirect(into: vault, port: overridePort)
                 try GatewayRescue.keep(GatewayPlatform.executableURL(), in: vault)
@@ -420,5 +472,15 @@ public actor GatewaySupervisor {
             let includeActivity = r.fields["includeActivity"] != "false"
             return ControlReply(try snapshot(includeActivity: includeActivity),value:value,message:message)
         } catch { return .init(error:(error as? GatewayError)?.rawValue ?? "The gateway operation could not be completed.") }
+    }
+}
+
+enum CatalogSchedule {
+    static let interval: Duration = .seconds(6 * 60 * 60)
+    static func run(interval: Duration = interval, refresh: () async -> Void) async {
+        while !Task.isCancelled {
+            await refresh()
+            do { try await Task.sleep(for: interval) } catch { return }
+        }
     }
 }

@@ -18,6 +18,10 @@ class Upstream(http.server.BaseHTTPRequestHandler):
         code, typ, out = 200, "application/json", {}
         path_only = urllib.parse.urlsplit(self.path).path
         if path_only.endswith("/oauth/token"): out={"access_token":"fictional-renewed","refresh_token":"fictional-next-"+obj["grant_type"],"expires_in":3600,"token_type":"Bearer"}
+        elif path_only == "/api.anthropic.com/v1/models":
+            if getattr(self.server, "catalog_outage", False): code = 503
+            else: out = {"data": [{"id": "claude-opus-5-6"}, {"id": "claude-sonnet-5-6"}]}
+        elif path_only == "/chatgpt.com/backend-api/codex/models": out = {"models": [{"slug": "gpt-6.1-sol"}]}
         elif path_only.endswith("/usage") and self.headers.get("Authorization") == "Bearer fixture-c2": code,out=429,{"reason":"fixture limit"}
         elif path_only.endswith("/rate-limit-reset-credits/consume"): out={"code":"already_redeemed"}
         elif path_only.endswith("/rate-limit-reset-credits"): out={"credits":[]}
