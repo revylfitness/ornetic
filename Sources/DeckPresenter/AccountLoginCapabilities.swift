@@ -99,10 +99,10 @@ public struct AccountLoginCapabilities: Hashable, Sendable {
                 basis: "2026-12-30",
                 route: .claudeLink(.claudeCode_2_1_358)),
             CLI(tool: .codex,
-                sha256: "f30a99714dc984876864239ef60563949b1e21421a7c9180422f51fd39186bc6",
-                version: "0.172.0",
-                basis: "rust-v0.172.0",
-                route: .codexPrompt(.codex_0_172_0)),
+                sha256: "80203a1d83c9e8ec14ae4089f33adc3cd0d9df1007498cb129f14b2fe811316c",
+                version: "0.180.0",
+                basis: "rust-v0.180.0",
+                route: .codexPrompt(.codex_0_180_0)),
         ])
 
     /// True if the private browser window was checked on this macOS version with this default browser.

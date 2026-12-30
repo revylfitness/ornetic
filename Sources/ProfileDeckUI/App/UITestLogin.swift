@@ -62,7 +62,7 @@ extension UITest {
                     AccountLoginCapabilities.CLI(tool: .claude, sha256: tool.sha256, version: "0.0.0", basis: "made up for the UI test",
                                                  route: .claudeLink(policy)),
                     AccountLoginCapabilities.CLI(tool: .codex, sha256: tool.sha256, version: "0.0.0", basis: "made up for the UI test",
-                                                 route: .codexPrompt(.codex_0_172_0)),
+                                                 route: .codexPrompt(.codex_0_180_0)),
                 ])
         }
 
@@ -71,7 +71,7 @@ extension UITest {
 
         /// What Codex writes when it reaches its code step, with the made-up code in it.
         static var codePrompt: Data {
-            let r = AccountLoginPrompt.Recorded.codex_0_172_0
+            let r = AccountLoginPrompt.Recorded.codex_0_180_0
             let lines = r.before + [r.address, "", r.instruction, r.codeStart + code, "", r.closing, ""]
             return Data(lines.map { $0 + "\n" }.joined().utf8)
         }

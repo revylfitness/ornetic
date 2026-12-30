@@ -54,12 +54,12 @@ public struct AccountLoginPrompt: Sendable {
             self.closing = closing
         }
 
-        /// Codex 0.172.0, as recorded on 2026-12-17 and as its source at `rust-v0.172.0` builds it. The wording is
+        /// Codex 0.180.0, as recorded on 2026-12-30 and as its source at `rust-v0.180.0` builds it. The wording is
         /// Codex's own and is only ever compared, never shown.
-        public static let codex_0_172_0 = Recorded(
+        public static let codex_0_180_0 = Recorded(
             before: [
                 "",
-                "Welcome to Codex [v0.172.0]",
+                "Welcome to Codex [v0.180.0]",
                 "OpenAI's command-line coding agent",
                 "",
                 "Follow these steps to sign in with ChatGPT using device code authorization:",
