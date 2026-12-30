@@ -69,9 +69,9 @@ public struct AccountLoginLinkPolicy: Hashable, Sendable {
     /// What you are told when a link doesn't have the shape.
     public static let refusal = AccountLoginFailure.unknownLink
 
-    /// What Claude Code 2.1.348 hands over, as recorded on 2026-12-17. `code` held the same bytes in every
+    /// What Claude Code 2.1.358 hands over, as recorded on 2026-12-30. `code` held the same bytes in every
     /// run, so it is one of the fixed parameters.
-    public static let claudeCode_2_1_348 = AccountLoginLinkPolicy(
+    public static let claudeCode_2_1_358 = AccountLoginLinkPolicy(
         host: "claude.com",
         path: "/cai/oauth/authorize",
         parameters: [

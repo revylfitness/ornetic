@@ -8,7 +8,7 @@ import Testing
 @Suite struct AccountLoginCapabilitiesTests {
     typealias Caps = AccountLoginCapabilities
 
-    static let claudeHash = "a95db1e78c6bc8c8554f5b88f3db8876b0990f60947bfc394bfd6aab237dedfc"
+    static let claudeHash = "82c0947e258f28cc8531d6d37fb367f06f2731c9bc06368a54038250c34b8d89"
     static let codexHash = "f30a99714dc984876864239ef60563949b1e21421a7c9180422f51fd39186bc6"
     static let mac = Caps.Machine(macOSMajor: 27, browser: "com.apple.Safari", browserMajor: 27)
 
@@ -20,8 +20,8 @@ import Testing
         #expect(caps.clis.count == 2)
 
         let claude = try #require(caps.cli(.claude, sha256: Self.claudeHash))
-        #expect(claude.version == "2.1.348" && claude.basis == "2026-12-17")
-        #expect(claude.route == .claudeLink(.claudeCode_2_1_348))
+        #expect(claude.version == "2.1.358" && claude.basis == "2026-12-30")
+        #expect(claude.route == .claudeLink(.claudeCode_2_1_358))
 
         let codex = try #require(caps.cli(.codex, sha256: Self.codexHash))
         #expect(codex.version == "0.172.0" && codex.basis == "rust-v0.172.0")
@@ -149,7 +149,7 @@ import Testing
         #expect(good.isWhole)
 
         var wrongRoute = good
-        wrongRoute.route = .claudeLink(.claudeCode_2_1_348)
+        wrongRoute.route = .claudeLink(.claudeCode_2_1_358)
         var noBasis = good
         noBasis.basis = ""
         var shortHash = good

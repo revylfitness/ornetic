@@ -6,7 +6,7 @@ import Testing
 /// The shape a login link must have: the recorded shape passes as the bytes it came in, and each single change
 /// to it is refused.
 @Suite struct AccountLoginLinkPolicyTests {
-    static let policy = AccountLoginLinkPolicy.claudeCode_2_1_348
+    static let policy = AccountLoginLinkPolicy.claudeCode_2_1_358
 
     static let front = "https://claude.com/cai/oauth/authorize?"
     static let scope = "org%3Acreate_api_key+user%3Aprofile+user%3Ainference+user%3Asessions%3Aclaude_code+user%3Amcp_servers+user%3Afile_upload+user%3Aplugins+user%3Aprivacy_consents%3Awrite+org%3Adesktop_config"

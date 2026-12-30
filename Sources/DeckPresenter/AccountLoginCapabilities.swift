@@ -87,17 +87,17 @@ public struct AccountLoginCapabilities: Hashable, Sendable {
     /// Nothing is in-app.
     public static let none = AccountLoginCapabilities(windows: [], clis: [])
 
-    /// What was checked on 2026-12-17. Each entry is a candidate until the checks with a real account pass.
+    /// What was checked: the browser window on 2026-12-17, both CLIs on 2026-12-30. Each entry is a candidate until the checks with a real account pass.
     public static let builtIn = AccountLoginCapabilities(
         windows: [
             Window(macOSMajor: 27, browser: "com.apple.Safari", browserMajor: 27),
         ],
         clis: [
             CLI(tool: .claude,
-                sha256: "a95db1e78c6bc8c8554f5b88f3db8876b0990f60947bfc394bfd6aab237dedfc",
-                version: "2.1.348",
-                basis: "2026-12-17",
-                route: .claudeLink(.claudeCode_2_1_348)),
+                sha256: "82c0947e258f28cc8531d6d37fb367f06f2731c9bc06368a54038250c34b8d89",
+                version: "2.1.358",
+                basis: "2026-12-30",
+                route: .claudeLink(.claudeCode_2_1_358)),
             CLI(tool: .codex,
                 sha256: "f30a99714dc984876864239ef60563949b1e21421a7c9180422f51fd39186bc6",
                 version: "0.172.0",
