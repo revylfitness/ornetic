@@ -90,7 +90,10 @@ public enum PluginFingerprintKey {
     /// The key, or nil when it's missing or unreadable. With `create`, a missing key is made first (temp file, then
     /// `link()`, so two processes never end up with different keys).
     public static func load(_ env: PDEnvironment, create: Bool) -> Data? {
-        let url = env.pluginFingerprintKey
+        load(at: env.pluginFingerprintKey, create: create)
+    }
+
+    public static func load(at url: URL, create: Bool) -> Data? {
         if create, !FileOps.entryExists(url) {
             var bytes = [UInt8](repeating: 0, count: size)
             guard SecRandomCopyBytes(kSecRandomDefault, size, &bytes) == errSecSuccess else { return nil }

@@ -39,6 +39,8 @@ public struct PDCtl {
       links [--json]                    Shared-file status for every profile
       plugins --codex [--json]          Codex coverage and review options by account
       plan plugins --codex              Show Codex candidates; --prepare stages a manual review
+      plugins --grok [--json]           Grok Build coverage and review options by account
+      plan plugins --grok               Show Grok Build candidates; --prepare stages a manual review
       plugins [--json]                  Plugins in each group of accounts that share settings
       plugins --demo [mixed|split]      The same, for demo data
       plugins check [--profile slug]... Check marketplaces for plugin updates
@@ -48,8 +50,8 @@ public struct PDCtl {
       secret set NAME [--profile slug]  Save a variable value (read from stdin) in the Keychain
       secret list | check NAME | rm NAME [--profile slug]
       env <slug>                        Shell exports to run Claude Code as that profile
-      shims install|remove|status [--codex]
-                                        claude-<slug> (or codex-<slug>) commands in ~/.local/bin
+      shims install|remove|status [--codex|--grok]
+                                        claude-<slug>, codex-<slug> or grok-<slug> commands in ~/.local/bin
       open <slug> [--cwd DIR]           Open Claude Code for a profile in Terminal
       doctor                            Check claude, app data, journal, secrets and the S4 spike
     """
@@ -61,6 +63,7 @@ public struct PDCtl {
         var args = argv
         guard !args.isEmpty else { out(Self.usage); return 0 }
         if CodexPluginCtl.handles(args) { return CodexPluginCtl(env: env, out: out, err: err, read: stdinReader).run(args) }
+        if GrokPluginCtl.handles(args) { return GrokPluginCtl(env: env, out: out, err: err, read: stdinReader).run(args) }
         if PluginCtl.handles(args) {
             return PluginCtl(env: env, claude: runner, out: out, err: err, stdinReader: stdinReader).run(args)
         }
@@ -406,21 +409,30 @@ public struct PDCtl {
     }
 
     func shims(_ args: [String]) throws -> Int32 {
+        let toolFlags = ["--codex", "--grok", "--antigravity"].filter { args.contains($0) }
+        if toolFlags.count > 1 {
+            err("Choose at most one of --codex, --grok, or --antigravity.")
+            return 2
+        }
         var reg = Registry.load(env)
         let ids = ProfileScanner.scan(env, registry: &reg)
-        let tool: Identity.Tool = args.contains("--codex") ? .codex : (args.contains("--antigravity") ? .antigravity : .claude)
+        let tool: Identity.Tool = args.contains("--codex") ? .codex : (args.contains("--grok") ? .grok : (args.contains("--antigravity") ? .antigravity : .claude))
         switch positional(args).first {
         case "install":
             let done = try Launcher.installShims(ids, env: env, tool: tool)
             var s = AppSettings.load(env)
-            if tool == .claude { s.shimsInstalled = true } else if tool == .codex { s.codexCommands = true }
+            if tool == .claude { s.shimsInstalled = true }
+            else if tool == .codex { s.codexCommands = true }
+            else if tool == .grok { s.grokCommands = true }
             try s.save(env)
             out(done.map { $0.replacingOccurrences(of: env.home.path, with: "~") }.joined(separator: "\n"))
             for i in ids where i.tool == tool && Launcher.shimState(i, env: env) == .foreign { out("Skipped \(Launcher.shimName(i)): a different file already has that name.") }
         case "remove":
             let r = Launcher.removeShims(env: env, tool: tool)
             var s = AppSettings.load(env)
-            if tool == .claude { s.shimsInstalled = false } else if tool == .codex { s.codexCommands = false }
+            if tool == .claude { s.shimsInstalled = false }
+            else if tool == .codex { s.codexCommands = false }
+            else if tool == .grok { s.grokCommands = false }
             try s.save(env)
             out(r.isEmpty ? "No shims." : "Removed:\n" + r.joined(separator: "\n"))
         default:
@@ -447,7 +459,11 @@ public struct PDCtl {
         check((try? env.ensureAppDirs()) != nil, "app data: \(env.appSupport.path)", "can't create \(env.appSupport.path)")
         let s = machine()
         out("ok    \(s.identities.count) profiles: \(s.identities.map(\.slug).joined(separator: ", "))")
-        out("      saved logins: \(s.identities.filter { s.status($0.slug)?.keychainItem == true }.count) present, \(s.identities.filter { s.status($0.slug)?.keychainItem != true }.count) absent")
+        let presentLogins = s.identities.filter { st in
+            guard let status = s.status(st.slug) else { return false }
+            return status.keychainItem || status.loginFile
+        }.count
+        out("      saved logins: \(presentLogins) present, \(s.identities.count - presentLogins) absent")
         out("      catalog: \(Catalog.load(env).map { "\($0.servers.count) servers" } ?? "none yet")")
         if let cat = Catalog.load(env) {
             let fp = SecretChanges.refresh(env, store: store)

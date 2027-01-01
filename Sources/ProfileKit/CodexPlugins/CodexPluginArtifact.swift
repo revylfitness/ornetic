@@ -138,6 +138,16 @@ extension PluginInventory {
             }
             return .init(installed: installed, marketplaces: [], enabledButMissing: [])
         }
+        if identity.isGrok {
+            let report = GrokPlugins.read(folder: identity.dir)
+            let serversByPlugin = Dictionary(grouping: report.pluginServers, by: \.plugin)
+            let installed = report.plugins.map { p in
+                let mcp = Dictionary(uniqueKeysWithValues: (serversByPlugin[p.name] ?? []).map { ($0.server, $0.definition) })
+                return Installed(id: p.id, version: p.version, installPath: identity.dir.appendingPathComponent("installed-plugins").path,
+                                 enabled: p.enabled, mcpServers: mcp)
+            }
+            return .init(installed: installed, marketplaces: [], enabledButMissing: [])
+        }
         guard identity.isCodex else { return read(folder: identity.dir) }
         var installed = [Installed]()
         if let home = try? CPFiles.canonical(identity.dir), let conf = try? CPConfig(home) {

@@ -127,6 +127,7 @@ public enum CodexSkills {
             out.formUnion(AntigravityPlugins.pluginSkillNames(folder: codexHome))
         case .grok:
             scan(env.home.appendingPathComponent(".agents/skills"), skippingShared: false)
+            out.formUnion(GrokPlugins.pluginSkillNames(folder: codexHome))
         case .codex, .claude:
             scan(own.appendingPathComponent(".system"), skippingShared: false)
             scan(env.home.appendingPathComponent(".agents/skills"), skippingShared: false)

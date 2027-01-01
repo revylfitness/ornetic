@@ -84,6 +84,7 @@ public struct CodexPluginCtl {
             err(Self.usage)
             return 2
         }
+        if args.contains("--grok") { return usage() }
         if args.contains("--demo") { return Self.demo(args, out: out, err: err) }
         let service = CodexPluginService(env: env)
         do {

@@ -102,7 +102,7 @@ public enum GrokAgents {
         return out
     }
 
-    public static func survey(_ env: PDEnvironment, grokHome: URL, pluginNames: Set<String> = []) -> Survey {
+    public static func survey(_ env: PDEnvironment, grokHome: URL, pluginNames: Set<String>? = nil) -> Survey {
         var s = Survey()
         let folder = agentsFolder(grokHome: grokHome)
         if FileOps.isSymlink(folder) {
@@ -110,7 +110,7 @@ public enum GrokAgents {
         } else if FileOps.entryExists(folder) && !FileOps.isDirectory(folder) {
             s.folderProblem = "Grok Build's agents folder isn't a folder, so shared agents can't be added to it."
         }
-        let has = existingNames(env, grokHome: grokHome, pluginNames: pluginNames)
+        let has = existingNames(env, grokHome: grokHome, pluginNames: pluginNames ?? GrokPlugins.pluginAgentNames(folder: grokHome))
         for agent in shared(env) {
             let p = folder.appendingPathComponent(agent.file)
             if FileOps.isSymlink(p) && FileOps.readLink(p) == agent.path { s.linked.append(agent); continue }

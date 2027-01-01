@@ -118,10 +118,13 @@ public final class ChangeWatcher: @unchecked Sendable {
     public static func watchedFiles(env: PDEnvironment, identities: [Identity]) -> [URL] {
         // Plugin sync's own files: what the coordinator ran, the switches, and plans another copy saved.
         let codexStore = CPStore(env: env)
+        let grokStore = GPStore(env: env)
         var urls: [URL] = [env.catalogFile, env.registryFile, env.linksFile,
                            env.pluginJournalFile, env.pluginPrefsFile, env.pluginPlansDir,
                            codexStore.plans, codexStore.journal, codexStore.journalHead,
-                           env.appSupport.appendingPathComponent("codex-plugin-prefs.json")]
+                           env.appSupport.appendingPathComponent("codex-plugin-prefs.json"),
+                           grokStore.plans, grokStore.journal, grokStore.journalHead,
+                           env.appSupport.appendingPathComponent("grok-plugin-prefs.json")]
         for i in identities {
             urls.append(i.configFile(home: env.home))
             if i.isCodex {

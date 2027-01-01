@@ -16,8 +16,12 @@ let invokedAs = URL(fileURLWithPath: argv[0]).lastPathComponent
     if args.first == "remove-server" { return RemoveServerCommand.run(Array(args.dropFirst())) }
     // Plugin commands never build `.live()`: no login shell, no saved scan.
     if CodexPluginCtl.handles(args) {
-        if args.contains("--demo") { return CodexPluginCtl.demo(args) }
+        if args.contains("--demo") && !args.contains("--grok") { return CodexPluginCtl.demo(args) }
         return CodexPluginCtl(env: .liveNoScan()).run(args)
+    }
+    if GrokPluginCtl.handles(args) {
+        if args.contains("--demo") { return GrokPluginCtl.demo(args) }
+        return GrokPluginCtl(env: .liveNoScan()).run(args)
     }
     if PluginCtl.handles(args) { return PluginCtl.runLive(args) }
     return PDCtl(env: .live()).run(args)
