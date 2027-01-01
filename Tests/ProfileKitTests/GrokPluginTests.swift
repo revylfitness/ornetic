@@ -107,6 +107,15 @@ struct GrokPluginTests {
         #expect(emil.state == "missing")
         #expect(emil.actions == [.addMarketplace])
 
+        // 3b. Unrelated built-in marketplace with spaces (e.g. "xAI Official") does NOT block the account
+        let grokCfg = fx.env.defaultGrokHome.appendingPathComponent("config.toml")
+        let withXAI = "[[marketplace.sources]]\nname = \"xAI Official\"\ngit = \"https://github.com/xai-org/plugin-marketplace.git\"\n\n"
+            + (try String(contentsOf: grokCfg, encoding: .utf8))
+        try Data(withXAI.utf8).write(to: grokCfg)
+        let rXAI = GrokPluginReport.read(fx.env)
+        #expect(rXAI.members.first?.blocked == nil)
+        #expect(rXAI.members.first?.rows.first { $0.pluginName == "expo" }?.state == "installed")
+
         // 4. Corrupt ~/.claude/settings.json -> MUST fail closed (block member)!
         let settingsURL = root.appendingPathComponent(".claude/settings.json")
         try Data("{not valid json".utf8).write(to: settingsURL)

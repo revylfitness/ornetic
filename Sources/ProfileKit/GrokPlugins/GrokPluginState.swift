@@ -89,7 +89,10 @@ struct GPConfig: Sendable {
                     guard let t = item.tableValue else {
                         throw CPError.refused("Malformed marketplace entry.")
                     }
-                    guard let name = t["name"]?.stringValue, PluginID.isSafeName(name) else {
+                    guard let name = t["name"]?.stringValue,
+                          CPFiles.safeText(name, max: 128),
+                          !name.contains("/"), !name.contains("@"), name != ".", name != ".."
+                    else {
                         throw CPError.refused("Invalid marketplace name.")
                     }
                     try cpRequire(seenNames.insert(name.lowercased()).inserted, "Duplicate marketplace name.")
@@ -546,6 +549,7 @@ public struct GrokPluginReport: Encodable, Equatable, Sendable {
                         try cpRequire(matches.count < 2, "Two configured marketplaces use that repository.")
                         let derived = try GPConfig.derivedMarketName(for: remote)
                         let grokMarket = matches.first?.name ?? derived
+                        try cpRequire(PluginID.isSafeName(grokMarket), "Marketplace name is not supported for sync.")
                         let configuredURL = matches.first?.git ?? remote.url
                         if matches.isEmpty {
                             try cpRequire(
