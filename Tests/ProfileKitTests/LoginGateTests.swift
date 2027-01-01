@@ -1364,6 +1364,8 @@ import Darwin
         #expect(live.codexCommand == nil)
         #expect(live.codexService == nil)
         #expect(live.chatGPTApp == nil)
+        #expect(live.grokCommand == nil)
+        #expect(live.grokApp == nil)
         #expect(live.antigravityCommand == nil)
         #expect(live.antigravityApp == nil)
 
@@ -1376,6 +1378,7 @@ import Darwin
         #expect(deps.lock.owner == getuid())
         #expect(deps.lock.ownGroup == getpgrp())
         #expect(deps.probe.defaultFolders == [.claude: m.env.defaultFolder, .codex: m.env.defaultCodexHome,
+                                              .grok: m.env.defaultGrokHome,
                                               .antigravity: m.env.defaultAntigravityHome])
         #expect(try deps.probe.registry() == Registry())
         deps.out("a line")

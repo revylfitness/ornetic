@@ -61,7 +61,7 @@ public enum AccountLoginEnvironment {
             "DISABLE_AUTOUPDATER": "1",
         ]
         switch ref.tool {
-        case .antigravity:
+        case .antigravity, .grok:
             return nil
         case .claude:
             guard let relay, absolute(relay.browser), absolute(relay.socket) else { return nil }

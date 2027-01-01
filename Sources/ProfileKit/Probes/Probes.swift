@@ -63,14 +63,17 @@ public struct ClaudeSession: Sendable, Equatable, Identifiable, Codable {
     public var tool: Identity.Tool = .claude
     /// CODEX_HOME as seen in the process environment; nil = unset (`~/.codex`). Codex sessions only.
     public var codexHome: String?
+    /// GROK_HOME as seen in the process environment; nil = unset (`~/.grok`). Grok Build sessions only.
+    public var grokHome: String?
     public var id: Int32 { pid }
 
-    enum CodingKeys: String, CodingKey { case pid, configDir, bundleID, cwd, hasSpikeVar, startedAt, tool, codexHome }
+    enum CodingKeys: String, CodingKey { case pid, configDir, bundleID, cwd, hasSpikeVar, startedAt, tool, codexHome, grokHome }
 
     public init(pid: Int32, configDir: String?, bundleID: String?, cwd: String?, hasSpikeVar: Bool = false, startedAt: Date? = nil,
-                tool: Identity.Tool = .claude, codexHome: String? = nil) {
+                tool: Identity.Tool = .claude, codexHome: String? = nil, grokHome: String? = nil) {
         self.pid = pid; self.configDir = configDir; self.bundleID = bundleID; self.cwd = cwd
         self.hasSpikeVar = hasSpikeVar; self.startedAt = startedAt; self.tool = tool; self.codexHome = codexHome
+        self.grokHome = grokHome
     }
 
     public init(from decoder: Decoder) throws {
@@ -83,6 +86,7 @@ public struct ClaudeSession: Sendable, Equatable, Identifiable, Codable {
         startedAt = try c.decodeIfPresent(Date.self, forKey: .startedAt)
         tool = try c.decodeIfPresent(Identity.Tool.self, forKey: .tool) ?? .claude
         codexHome = try c.decodeIfPresent(String.self, forKey: .codexHome)
+        grokHome = try c.decodeIfPresent(String.self, forKey: .grokHome)
     }
 
     public var launcherName: String {
@@ -99,13 +103,19 @@ public struct ClaudeSession: Sendable, Equatable, Identifiable, Codable {
         }
     }
 
-    /// Which identity this session belongs to. The tool must match: a Codex process is never the default Claude.
+    /// Which identity this session belongs to. The tool must match: a Codex or Grok Build process is never the default Claude.
     public func matches(_ identity: Identity) -> Bool {
         guard identity.tool == tool else { return false }
         if tool == .antigravity { return identity.isDefault }
         if tool == .codex {
             // CODEX_HOME unset means ~/.codex; set, it is compared by real path (so `CODEX_HOME=~/.codex` is the default too).
             guard let home = codexHome, !home.isEmpty else { return identity.isDefault }
+            let a = URL(fileURLWithPath: (home as NSString).expandingTildeInPath).standardizedFileURL
+            return a.path == identity.dir.path || FileOps.realPath(a) == FileOps.realPath(identity.dir)
+        }
+        if tool == .grok {
+            // GROK_HOME unset means ~/.grok; set, it is compared by real path.
+            guard let home = grokHome, !home.isEmpty else { return identity.isDefault }
             let a = URL(fileURLWithPath: (home as NSString).expandingTildeInPath).standardizedFileURL
             return a.path == identity.dir.path || FileOps.realPath(a) == FileOps.realPath(identity.dir)
         }
@@ -126,9 +136,30 @@ public struct CodexSessionPaths: Sendable {
     public static let none = CodexSessionPaths(standaloneDir: nil, command: nil)
 }
 
-/// Lists running `claude`, `codex` and `agy` processes and reads their environment (own-user processes only).
+/// Where Grok Build's command line lives, for telling Grok Build sessions apart. All nil in the demo and in tests.
+public struct GrokSessionPaths: Sendable {
+    /// `~/.grok/bin`: the active shim symlink.
+    public var binDir: URL?
+    /// `~/.grok/downloads`: the installed versioned binaries (`grok-<ver>-macos-aarch64`).
+    public var downloadsDir: URL?
+    /// The `grok` command on PATH.
+    public var command: URL?
+    public init(binDir: URL?, downloadsDir: URL?, command: URL?) {
+        self.binDir = binDir; self.downloadsDir = downloadsDir; self.command = command
+    }
+    public static let none = GrokSessionPaths(binDir: nil, downloadsDir: nil, command: nil)
+}
+
+/// Lists running `claude`, `codex`, `grok` and `agy` processes and reads their environment (own-user processes only).
 public enum SessionProbe {
-    public static func sessions(versionsDir: URL, claudePath: URL?, codex: CodexSessionPaths = .none, antigravityCommand: URL? = nil) -> [ClaudeSession] {
+    static let grokNonInteractiveSubcommands: Set<String> = [
+        "agent", "leader", "worker", "mcp", "plugin", "inspect", "doctor", "version", "v", "models",
+        "completions", "du", "disk-usage", "usage", "export", "trace", "update", "setup", "clone",
+        "worktree", "wrap", "help",
+    ]
+
+    public static func sessions(versionsDir: URL, claudePath: URL?, codex: CodexSessionPaths = .none,
+                                grok: GrokSessionPaths = .none, antigravityCommand: URL? = nil) -> [ClaudeSession] {
         let pids = allPIDs()
         var candidates: [Int32: (tool: Identity.Tool, args: [String], env: [String: String])] = [:]
         var parents: [Int32: Int32] = [:]
@@ -136,6 +167,9 @@ public enum SessionProbe {
         let claudeReal = claudePath.map { FileOps.realPath($0) }
         let codexDir = codex.standaloneDir.map { FileOps.realPath($0) }
         let codexReal = codex.command.map { FileOps.realPath($0) }
+        let grokBin = grok.binDir.map { FileOps.realPath($0) }
+        let grokDownloads = grok.downloadsDir.map { FileOps.realPath($0) }
+        let grokReal = grok.command.map { FileOps.realPath($0) }
         let agyReal = antigravityCommand.map { FileOps.realPath($0) }
         for pid in pids where pid > 0 {
             guard let path = executablePath(pid) else { continue }
@@ -146,6 +180,8 @@ public enum SessionProbe {
             } else if isCodexExecutable(path, standaloneDir: codexDir, command: codexReal) {
                 // `codex app-server` is a service (the ChatGPT app's, or another app's), never a session.
                 if let pa = processArgs(pid), !isAppServer(pa.args) { procArgs = (.codex, pa.args, pa.env) }
+            } else if isGrokExecutable(path, binDir: grokBin, downloadsDir: grokDownloads, command: grokReal) {
+                if let pa = processArgs(pid), !isGrokUtility(pa.args) { procArgs = (.grok, pa.args, pa.env) }
             } else if let agyReal, path == agyReal {
                 // `agy acp` is a background ACP server (T3 Code / IDE), not an interactive CLI session.
                 if let pa = processArgs(pid), !pa.args.dropFirst().contains("acp") { procArgs = (.antigravity, pa.args, pa.env) }
@@ -162,7 +198,9 @@ public enum SessionProbe {
             if let pp = parents[pid], let parent = candidates[pp], parent.tool == pa.tool { continue }
             out.append(ClaudeSession(pid: pid, configDir: pa.tool == .claude ? pa.env["CLAUDE_CONFIG_DIR"] : nil,
                                      bundleID: pa.env["__CFBundleIdentifier"], cwd: pa.env["PWD"], hasSpikeVar: pa.env["PD_SPIKE"] != nil,
-                                     startedAt: startTime(pid), tool: pa.tool, codexHome: pa.tool == .codex ? pa.env["CODEX_HOME"] : nil))
+                                     startedAt: startTime(pid), tool: pa.tool,
+                                     codexHome: pa.tool == .codex ? pa.env["CODEX_HOME"] : nil,
+                                     grokHome: pa.tool == .grok ? pa.env["GROK_HOME"] : nil))
         }
         return out.sorted { $0.pid < $1.pid }
     }
@@ -171,6 +209,20 @@ public enum SessionProbe {
     static func isCodexExecutable(_ path: String, standaloneDir: String?, command: String?) -> Bool {
         if let d = standaloneDir, path.hasPrefix(d + "/") { return true }
         return command != nil && path == command
+    }
+
+    /// A Grok Build binary: under `~/.grok/downloads/grok-*`, under `~/.grok/bin/`, or the real path of `grok`.
+    static func isGrokExecutable(_ path: String, binDir: String?, downloadsDir: String?, command: String?) -> Bool {
+        if let c = command, path == c { return true }
+        if let d = downloadsDir, path.hasPrefix(d + "/"), (path as NSString).lastPathComponent.hasPrefix("grok-") { return true }
+        if let b = binDir, path.hasPrefix(b + "/"), (path as NSString).lastPathComponent == "grok" { return true }
+        return false
+    }
+
+    /// Non-interactive Grok Build subcommands that aren't user sessions.
+    static func isGrokUtility(_ args: [String]) -> Bool {
+        guard let first = args.dropFirst().first(where: { !$0.hasPrefix("-") }) else { return false }
+        return grokNonInteractiveSubcommands.contains(first)
     }
 
     /// `codex app-server …` (any position, so `codex --flag app-server` counts too).

@@ -76,7 +76,7 @@ final class CoordParts: @unchecked Sendable {   // every stored value is touched
 
     /// A new login where this tool keeps one, and nothing anywhere else.
     static func loggedIn(_ tool: Identity.Tool) -> AccountLoginProbe.Evidence {
-        tool == .codex
+        (tool == .codex || tool == .grok)
             ? AccountLoginProbe.Evidence(keychain: .notThere, file: .there, settings: .plain)
             : AccountLoginProbe.Evidence(keychain: .there, file: .notThere, settings: .plain)
     }

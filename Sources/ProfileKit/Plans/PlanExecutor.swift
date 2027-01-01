@@ -48,6 +48,7 @@ public final class PlanExecutor: @unchecked Sendable {
         switch identity.tool {
         case .claude: return ClaudeBackend(env: env, runner: runner, identity: identity)
         case .codex: return CodexBackend(env: env, check: codexCheck, identity: identity)
+        case .grok: return CodexBackend(env: env, check: NoCodexCheck(), identity: identity)
         case .antigravity: return AntigravityBackend(env: env, identity: identity)
         }
     }

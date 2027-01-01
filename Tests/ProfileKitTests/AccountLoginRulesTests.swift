@@ -145,7 +145,7 @@ import Testing
                                         case .terminal, .terminalUnchecked, .warn, .dropped:
                                             Issue.record("\(tool) \(state) \(lock) \(target)")
                                         case .startInApp:
-                                            #expect(tool != .antigravity && state == .noLogin && on && cli && window
+                                            #expect(tool != .antigravity && tool != .grok && state == .noLogin && on && cli && window
                                                 && lock == .taken && target == .same && found)
                                         case .refuse:
                                             break

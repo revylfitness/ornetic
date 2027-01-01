@@ -80,7 +80,7 @@ extension UITest {
         static let special = AccountLoginProbe.Evidence(keychain: .notThere, file: .notThere, settings: .special)
         static let unclear = AccountLoginProbe.Evidence(keychain: .cantTell, file: .notThere, settings: .plain)
         static func loggedIn(_ tool: Identity.Tool) -> AccountLoginProbe.Evidence {
-            tool == .codex ? AccountLoginProbe.Evidence(keychain: .notThere, file: .there, settings: .plain)
+            (tool == .codex || tool == .grok) ? AccountLoginProbe.Evidence(keychain: .notThere, file: .there, settings: .plain)
                            : AccountLoginProbe.Evidence(keychain: .there, file: .notThere, settings: .plain)
         }
     }

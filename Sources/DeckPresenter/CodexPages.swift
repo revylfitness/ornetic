@@ -98,6 +98,7 @@ extension Presenter {
         guard useShared else { return "Starts with nothing shared. Turn things on from each page later, then log in separately." }
         switch tool {
         case .codex: return "Includes shared servers, instructions and skills. Log in separately after adding the account."
+        case .grok: return "Includes shared servers, instructions, skills and agents. Log in separately after adding the account."
         case .antigravity: return "Includes shared servers and skills. Log in separately after adding the account."
         case .claude: return "Includes shared servers, settings, instructions, skills, agents and commands. Log in separately after adding the account."
         }

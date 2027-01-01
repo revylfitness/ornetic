@@ -101,12 +101,19 @@ public enum AccountLoginRules {
     /// - "Open Terminal" in the login window never starts the login here.
     public static func table(_ press: Press, tool: Identity.Tool, state: AccountLoginState, inApp: Bool) -> Result {
         if tool == .antigravity { return press == .logInNow ? .refuse(.logInNowSkipped) : .terminalUnchecked }
-        if press == .logInNow { return state == .noLogin && inApp ? .startInApp : .refuse(.logInNowSkipped) }
+        let canInApp = inApp && tool != .grok
+        if press == .logInNow { return state == .noLogin && canInApp ? .startInApp : .refuse(.logInNowSkipped) }
         switch state {
-        case .hasLogin: return .warn(tool == .codex ? .codexHasLogin : .claudeHasLogin)
+        case .hasLogin:
+            let warning: AccountLoginWarning = switch tool {
+            case .codex: .codexHasLogin
+            case .grok: .grokHasLogin
+            case .claude, .antigravity: .claudeHasLogin
+            }
+            return .warn(warning)
         case .cantTell: return .warn(.cantTell)
         case .specialSettings: return .warn(.specialSettings)
-        case .noLogin: return press == .logIn && inApp ? .startInApp : .terminal
+        case .noLogin: return press == .logIn && canInApp ? .startInApp : .terminal
         }
     }
 

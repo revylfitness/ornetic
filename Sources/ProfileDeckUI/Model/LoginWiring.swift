@@ -273,8 +273,7 @@ extension AppModel {
         let saved = Result { try Registry.loadStrict(env) }
         let parts = AccountLoginProbe.Dependencies(
             registry: { try saved.get() }, keychain: { _, _ in .error(-1) }, owner: getuid(),
-            defaultFolders: [.claude: env.defaultFolder, .codex: env.defaultCodexHome,
-                             .antigravity: env.defaultAntigravityHome],
+            defaultFolders: AccountLoginProbe.Dependencies.defaultFolders(for: env),
             dataFolder: env.appSupport)
         var found: [String: AccountRef] = [:]
         for i in input.scan.identities {

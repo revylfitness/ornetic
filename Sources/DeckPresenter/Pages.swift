@@ -535,6 +535,7 @@ extension Presenter {
                 let status: LinkStatus? = switch a.tool {
                 case .claude: i.shared.status[a.slug]?[item]
                 case .codex: item == "CLAUDE.md" ? i.shared.codex[a.slug]?.instructions : nil
+                case .grok: nil
                 case .antigravity: nil
                 }
                 if case .broken = status { return true } else { return false }
