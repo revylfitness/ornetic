@@ -98,9 +98,13 @@ struct Ctx: Sendable {
     }
 }
 
+public enum PluginProviderTab: String, CaseIterable, Sendable {
+    case claude, codex, grok
+}
+
 @MainActor @Observable
 public final class AppModel {
-    var showingCodexPlugins = false
+    public var pluginProviderTab: PluginProviderTab = .claude
     public let deps: Deps
     public let actions: SystemActions
     public var env: PDEnvironment { deps.env }

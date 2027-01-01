@@ -11,17 +11,29 @@ struct PluginsPage: View {
             let p = input.plugins
             Form {
                 Section {
-                    if model.showingCodexPlugins {
+                    switch model.pluginProviderTab {
+                    case .claude:
+                        PageHeader(.plugins)
+                    case .codex:
                         PageHeader(title: "Plugins", blurb: "Review the plugins each Codex account is missing from its Claude list.") {
                             Tile(.plugins, size: 48)
                         }
-                    } else { PageHeader(.plugins) }
-                    Picker("Plugin accounts", selection: Binding(get: { model.showingCodexPlugins }, set: { model.showingCodexPlugins = $0 })) {
-                        Text("Claude").tag(false)
-                        Text("Codex").tag(true)
+                    case .grok:
+                        PageHeader(title: "Plugins", blurb: "Review the plugins each Grok Build account is missing from its Claude list.") {
+                            Tile(.plugins, size: 48)
+                        }
+                    }
+                    Picker("Plugin accounts", selection: Binding(get: { model.pluginProviderTab }, set: { model.pluginProviderTab = $0 })) {
+                        Text("Claude").tag(PluginProviderTab.claude)
+                        Text("Codex").tag(PluginProviderTab.codex)
+                        Text("Grok Build").tag(PluginProviderTab.grok)
                     }.pickerStyle(.segmented).accessibilityIdentifier("plugins.provider")
                 }
-                if model.showingCodexPlugins { CodexPluginsSections(report: input.codexPlugins) } else { claude(p) }
+                switch model.pluginProviderTab {
+                case .claude: claude(p)
+                case .codex: CodexPluginsSections(report: input.codexPlugins)
+                case .grok: GrokPluginsSections(report: input.grokPlugins)
+                }
             }
             .accessibilityIdentifier("plugins.page")
         }

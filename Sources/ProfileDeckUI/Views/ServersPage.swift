@@ -107,6 +107,7 @@ struct ServerPage: View {
                 let rows = Presenter.serverAccounts(name: name, id: id, input)
                 let claude = rows.filter { $0.tool == .claude }
                 let codex = rows.filter { $0.tool == .codex }
+                let grok = rows.filter { $0.tool == .grok }
                 let antigravity = rows.filter { $0.tool == .antigravity }
                 if !claude.isEmpty {
                     Section {
@@ -114,7 +115,7 @@ struct ServerPage: View {
                     } header: {
                         Text(verbatim: Presenter.claudeAccountsHeading(input))
                     } footer: {
-                        if codex.isEmpty && antigravity.isEmpty { buttons(id, input) }
+                        if codex.isEmpty && grok.isEmpty && antigravity.isEmpty { buttons(id, input) }
                     }
                 }
                 // Codex's accounts under a heading of their own.
@@ -127,6 +128,20 @@ struct ServerPage: View {
                         VStack(alignment: .leading, spacing: 0) {
                             if let note = Presenter.codexKeyNote(name: name, id: id, input) {
                                 Footer(note).accessibilityIdentifier("server.codexKeyNote")
+                            }
+                            if grok.isEmpty && antigravity.isEmpty { buttons(id, input) }
+                        }
+                    }
+                }
+                if !grok.isEmpty {
+                    Section {
+                        ForEach(grok) { line($0, id: id) }
+                    } header: {
+                        Text(verbatim: Presenter.grokAccountsHeading)
+                    } footer: {
+                        VStack(alignment: .leading, spacing: 0) {
+                            if let note = Presenter.grokKeyNote(name: name, id: id, input) {
+                                Footer(note).accessibilityIdentifier("server.grokKeyNote")
                             }
                             if antigravity.isEmpty { buttons(id, input) }
                         }

@@ -68,13 +68,17 @@ enum MenuBuilder {
                 if r.loggedOut { (out.last as? KeyedMenuItem)?.reference = reference(r.id) }
             }
         }
-        if !m.claudeRows.isEmpty || (m.codexRows.isEmpty && m.antigravityRows.isEmpty) {
+        if !m.claudeRows.isEmpty || (m.codexRows.isEmpty && m.grokRows.isEmpty && m.antigravityRows.isEmpty) {
             out.append(.sectionHeader(title: m.claudeHeading))
             rows(m.claudeRows)
         }
         if !m.codexRows.isEmpty {
             out.append(.sectionHeader(title: m.codexHeading))
             rows(m.codexRows)
+        }
+        if !m.grokRows.isEmpty {
+            out.append(.sectionHeader(title: m.grokHeading))
+            rows(m.grokRows)
         }
         if !m.antigravityRows.isEmpty {
             out.append(.sectionHeader(title: m.antigravityHeading))

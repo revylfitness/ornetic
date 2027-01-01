@@ -23,8 +23,30 @@ struct AccountPage: View {
                     Section("Plugins") {
                         ForEach(member.rows) { row in LabeledContent(row.codexID) { Text(verbatim: row.detail) } }
                         Button("Review Codex plugins") {
-                            model.showingCodexPlugins = true
+                            model.pluginProviderTab = .codex
                             model.go(.item(.page(.plugins)))
+                        }
+                    }
+                }
+                if i.isGrok {
+                    let installed = input.grokAccountPlugins[slug] ?? []
+                    let member = input.grokPlugins.members.first(where: { $0.slugs.contains(slug) })
+                    if !installed.isEmpty || member != nil {
+                        Section("Plugins") {
+                            ForEach(installed) { p in
+                                LabeledContent(p.displayName) { Text(verbatim: p.detail).foregroundStyle(.secondary) }
+                                    .accessibilityIdentifier("account.grokPlugins.\(p.id)")
+                            }
+                            if let member {
+                                ForEach(member.rows.filter { r in !installed.contains(where: { $0.id == r.grokID }) }) { row in
+                                    LabeledContent(row.grokID) { Text(verbatim: row.detail).foregroundStyle(.secondary) }
+                                }
+                                Button("Review Grok Build plugins") {
+                                    model.pluginProviderTab = .grok
+                                    model.go(.item(.page(.plugins)))
+                                }
+                                .accessibilityIdentifier("account.grokPlugins.review")
+                            }
                         }
                     }
                 }
@@ -71,7 +93,12 @@ struct AccountPage: View {
                         }
                     }
                 }
-                if i.isClaude { sharing(input) } else if i.isCodex { codexSharing(input) } else { antigravitySharing(input) }
+                switch i.tool {
+                case .claude: sharing(input)
+                case .codex: codexSharing(input)
+                case .grok: grokSharing(input)
+                case .antigravity: antigravitySharing(input)
+                }
                 if i.isClaude { plugins(input.plugins) }
                 details
                 if !i.isDefault && !LinkInspector.isSource(folder: i.dir, source: input.shared.folder) {
@@ -174,6 +201,36 @@ struct AccountPage: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("account.codexNotes")
+        }
+    }
+
+    /// A Grok Build account's Shared Setup: servers, instructions (AGENTS.md), skills, and agents.
+    @ViewBuilder func grokSharing(_ input: DeckInput) -> some View {
+        let state = Presenter.keepInStepSwitch(slug: slug, input)
+        Section {
+            SwitchLine(state: state, title: SetupPage.servers.title, key: AppModel.switchKey(item: "servers", slug: slug),
+                       id: "account.share.servers",
+                       flip: { on in Task { await model.keepServersInStep(slug, on: on) } }) {
+                RowLabel(name: SetupPage.servers.title, caption: state.caption) { Tile(SetupPage.servers, size: 24) }
+            }
+            ForEach([SetupPage.instructions, .skills, .agents]) { page in
+                let item = page.items[0]
+                if let row = Presenter.grokFolderAccounts(item, input).first(where: { $0.id == slug }) {
+                    SwitchLine(state: row.state, title: page.title, key: AppModel.switchKey(item: item, slug: slug),
+                               id: "account.share.\(page.rawValue)",
+                               flip: { on in Task { await model.flipShared(item, slug: slug, on: on) } }) {
+                        RowLabel(name: page.title, caption: row.state.caption, detail: row.state.detail) { Tile(page, size: 24) }
+                    }
+                }
+            }
+        } header: {
+            Text("Shared Setup")
+        } footer: {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Presenter.grokAccountNotes(slug: slug, input), id: \.self) { Footer($0) }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("account.grokNotes")
         }
     }
 
@@ -365,11 +422,13 @@ struct NewAccountSheet: View {
 
     var body: some View {
         SheetFrame(title: "New Account", error: error, width: 420, fits: true) {
-            // Only where Codex is on this Mac; otherwise the sheet is as it always was.
-            if model.input.map(Presenter.codexAvailable) == true {
+            let showCodex = model.input.map(Presenter.codexAvailable) == true
+            let showGrok = model.input.map(Presenter.grokAvailable) == true
+            if showCodex || showGrok {
                 Picker("App", selection: $tool) {
                     Text("Claude Code").tag(Identity.Tool.claude)
-                    Text("Codex").tag(Identity.Tool.codex)
+                    if showCodex { Text("Codex").tag(Identity.Tool.codex) }
+                    if showGrok { Text("Grok Build").tag(Identity.Tool.grok) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -394,7 +453,7 @@ struct NewAccountSheet: View {
                 .accessibilityIdentifier("newAccount.text")
             Button("Use an existing folder…") {
                 Task {
-                    do { if try await model.addExistingFolder() { dismiss() } } catch { self.error = Copy.scrub(error.localizedDescription) }
+                    do { if try await model.addExistingFolder(preferredTool: tool) { dismiss() } } catch { self.error = Copy.scrub(error.localizedDescription) }
                 }
             }
             .buttonStyle(.link)

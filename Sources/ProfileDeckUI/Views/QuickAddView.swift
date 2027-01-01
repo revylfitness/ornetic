@@ -774,7 +774,7 @@ struct QuickAddView: View {
                         Text(line).fixedSize(horizontal: false, vertical: true)
                     }
                     if !rows.isEmpty {
-                        Text("Kept in the Keychain and given to Claude when you open an account from Ornetic or a claude-<name> command.")
+                        Text("Kept in the Keychain and given to your accounts when you open them from Ornetic or with a terminal command.")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }

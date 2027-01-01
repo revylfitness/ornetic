@@ -1,6 +1,6 @@
 # Ornetic guide
 
-A native macOS app for running several Claude Code accounts side by side, with Codex next to them. Each Claude account is a `CLAUDE_CONFIG_DIR` folder; each Codex account is a `CODEX_HOME` folder.
+A native macOS app for running several Claude Code accounts side by side, with Codex and Grok Build next to them. Each Claude account is a `CLAUDE_CONFIG_DIR` folder; each Codex account is a `CODEX_HOME` folder; each Grok Build account is a `GROK_HOME` folder.
 
 **Set up Claude Code once, keep that setup consistent across your accounts, and open whichever account you need.**
 
@@ -52,7 +52,7 @@ The fixed signature keeps the app's own Keychain items readable without a prompt
 - **Claude Settings, Instructions.** The same switches for `settings.json` and `CLAUDE.md`. Settings shows key names, never values. Instructions shows the shared text.
 - **Account pages.** Name with Save, login, Open Claude, folder, a switch for each part of the shared setup, and the connectors and plugin servers it has. Renaming keeps its folder. Removal asks before moving a folder to the Trash, is blocked while sessions are open, and isn't offered for the account that holds the shared files.
 - **Add Account** (⌘N, or the last row of the sidebar). Name the account and choose whether to use the shared setup. It appears in the sidebar straight away; logging in is a separate step. You can also add an existing folder.
-- **Add Server** (⇧⌘N). One box: paste what the server's docs give you and press Return. It reads `claude mcp add` lines, JSON in the usual wrappers (`mcpServers`, `servers`, `context_servers`, `mcp`), Cursor and VS Code install links, a bare `https://` address, or a command line such as `npx -y some-mcp`. The sheet then shows the name, the whole address or command with secret-looking values masked, and which accounts get it. Keys found in the pasted text are named and, unless you untick **Keep in Keychain**, saved to the Keychain and replaced by a `${NAME}` reference; placeholders such as `YOUR_API_KEY` become fields to type the key into. A snippet holding several servers becomes a checklist added as one Undo step. **Edit…** opens the full form with everything carried over. The app never reads the clipboard itself; only ⌘V in the box does.
+- **Add Server** (⇧⌘N). One box: paste what the server's docs give you and press Return. It reads `claude mcp add` and `grok mcp add` lines, JSON in the usual wrappers (`mcpServers`, `servers`, `context_servers`, `mcp`), Cursor and VS Code install links, a bare `https://` address, or a command line such as `npx -y some-mcp`. The sheet then shows the name, the whole address or command with secret-looking values masked, and which accounts get it. Keys found in the pasted text are named and, unless you untick **Keep in Keychain**, saved to the Keychain and replaced by a `${NAME}` reference; placeholders such as `YOUR_API_KEY` become fields to type the key into. A snippet holding several servers becomes a checklist added as one Undo step. **Edit…** opens the full form with everything carried over. The app never reads the clipboard itself; only ⌘V in the box does.
   Or type a name. A built-in list of about 40 well-known servers (GitHub, Linear, Notion, Sentry…) is matched on your Mac as you type; ↑↓ and Return choose one. Under the matches, **Search the MCP registry for “…”** asks `registry.modelcontextprotocol.io` about that one word, and only when you press it: never for pasted text, more than one word, or anything that looks like a key. The request carries no cookies and nothing about you. Registry rows show the full registry name and the host, and only servers with a plain `https` address are offered (never a package to run). A key a server can do without is marked Optional; left empty, its header isn't written and the server logs in through the browser.
 - **Server editor.** **Edit…** on a server's page. The editor has the full form, JSON editing, account selection, secure key fields, and delete/rename review.
 - **Undo and History.** Every change is backed up and journalled first. A change that touched several accounts shows a bar with Undo; Edit ▸ Undo / Redo and Settings ▸ History remain available. Creating, renaming and removing an account can't be undone this way.
@@ -103,6 +103,33 @@ Use the member ID from the first command and each new plan ID printed by `--save
 
 For an example with no real account access, run `pdctl plugins --codex --demo`. The fixture and implementation details are in [Codex plugin qualification](codex-plugin-qualification.md).
 
+### Follow a Claude plugin list in Grok Build
+
+In **Plugins → Grok Build**, choose the account and the Claude list to follow. Accounts using the same physical folder share one row. Marketplaces and plugins require separate manual reviews. Plugins already active at user scope in `~/.claude/plugins/installed_plugins.json` and enabled in `~/.claude/settings.json` appear as **Covered** (`Already loaded from Claude.`), with **Install anyway…** available if you want a Grok Build-local copy.
+
+**Update marketplace…** stages a chained review: Step 1 refreshes `marketplace-cache/<16-hex>` from a frozen offline Git mirror, and Steps 2..N run `grok plugin update <name>` for each installed, unambiguous plugin listed for that marketplace. Approving an install review passes `--trust` to Grok Build so declared hooks and MCP servers can run in future sessions; hook trust and server credentials are controlled by Grok Build. Each action runs under a strict per-action `sandbox-exec` profile via `OrneticPluginSupervisor` with network, Keychain, `docs/`, `logs/`, and `auth.json` denied.
+
+```text
+pdctl plugins --grok --json
+pdctl plan plugins --grok --prepare --member MEMBER --add-marketplace NAME --save
+pdctl apply gp-ID
+pdctl plan plugins --grok --prepare --member MEMBER --install PLUGIN@MARKET --save
+pdctl show gp-ID
+pdctl apply gp-ID
+pdctl plan plugins --grok --prepare --member MEMBER --update-marketplace NAME --save
+pdctl reconcile --grok
+pdctl plugins resume --grok --member MEMBER [--incident gp-ID]
+```
+
+For an example with no real account access, run `pdctl plugins --grok --demo`.
+
+### Grok Build
+
+- **Accounts.** `~/.grok` is added once, as **Grok Build**, the first time the app sees it: one "Add Grok Build" entry in History, without mutating existing `[compat.*]` settings. Additional Grok Build homes (`~/.grok_<name>`, `~/.grok-<name>`, or an added folder) work the same way. Brand-new accounts created in **Add Account** (`~/.grok_<name>`) are seeded with isolated `[compat.claude]`, `[compat.cursor]`, and `[compat.codex]` settings (all `false`) so they do not silently inherit another tool's files. **Log In** opens a checked Terminal session (`GROK_HOME` + `pdctl login-gate`); **Open Grok Build** starts `grok` in Terminal with `GROK_HOME` and Keychain secrets.
+- **Servers.** A server's page has a switch for each Grok Build account. Ornetic edits only that server's `[mcp_servers.<name>]` table in `$GROK_HOME/config.toml` (supporting stdio, HTTP, SSE, native `${VAR}` / `${VAR:-default}`, and OAuth client ID/scopes). Before adding or changing a server, `grok mcp disable -- <name>` checks the candidate table in a scratch folder with output discarded. Undo compares canonical TOML structure so a later `grok plugin install` re-serializing `config.toml` does not block Undo of prior MCP edits.
+- **Instructions, Skills and Agents.** `$GROK_HOME/AGENTS.md` links to the shared `CLAUDE.md`; `$GROK_HOME/skills/` links per-skill entries next to Grok Build's own skills (respecting `~/.agents/skills` and plugin skills); `$GROK_HOME/agents/` links per-agent top-level lowercase `*.md` files next to Grok Build's own agents (skipping built-ins `general-purpose`, `explore`, `plan` and plugin agents).
+- **Keys & Shims.** Keychain secrets reach Grok Build when launched from Ornetic or via `grok-<name>` shims (`pdctl shims install --grok`).
+
 ### Codex
 
 - **Accounts.** `~/.codex` is added once, as **Codex**, the first time the app sees it: one "Add Codex" entry in History, and nothing in the folder changes. Other Codex homes (`~/.codex_<name>`, `~/.codex-<name>`, or a folder you add) show up the same way. **Add Account** can make a new Codex account, with the shared servers, instructions and skills or with nothing shared; nothing else (model settings, plugins, projects) is copied from another Codex home. **Log In** opens Terminal and runs `codex login` there. **Open Codex** opens Terminal with that account's `CODEX_HOME`.
@@ -144,8 +171,8 @@ plan plugins [--profile slug]... [--update] [--save]
 secret set NAME [--profile slug]  Value read from stdin, saved in the Keychain
 secret list | check NAME | rm NAME [--profile slug]
 env <slug>                        Shell exports to run Claude Code as that profile
-shims install|remove|status [--codex]
-                                  claude-<slug> (or codex-<slug>) commands in ~/.local/bin
+shims install|remove|status [--codex|--grok]
+                                  claude-<slug>, codex-<slug> or grok-<slug> commands in ~/.local/bin
 open <slug> [--cwd DIR]           Open Claude Code for a profile in Terminal
 doctor                            Check claude, app data, journal, secrets and the S4 spike
 ```
@@ -171,8 +198,8 @@ Use a profile from any shell with `eval "$(pdctl env personal-home)"`, or with t
 | Add server | Remove it |
 | Remove server | Add the old definition back (from the plan's backup) |
 | Replace server | Replace with the old definition |
-| Remove a server from Codex | Put its exact text back after the server it used to follow (from the plan's backup) |
-| Change a server in Codex | Put its old table text back |
+| Remove a server from Codex or Grok Build | Put its exact text back after the server it used to follow (from the plan's backup) |
+| Change a server in Codex or Grok Build | Put its old table text back |
 | Track / untrack | Untrack / track |
 | Link an item | Restore the original file or folder from backup |
 | Unlink an item | Link it again |

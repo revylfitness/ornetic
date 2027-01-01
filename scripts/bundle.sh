@@ -66,7 +66,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>LSUIElement</key><true/>
-  <key>NSAppleEventsUsageDescription</key><string>Ornetic opens Terminal to start Claude Code or Codex in an account.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Ornetic opens Terminal to start Claude Code, Codex or Grok Build in an account.</string>
 </dict>
 </plist>
 PLIST

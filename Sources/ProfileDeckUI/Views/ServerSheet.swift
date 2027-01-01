@@ -359,7 +359,7 @@ struct ServerSheet: View {
                             }
                         }
                     }
-                    Text("Kept in the Keychain and given to Claude when you open an account from Ornetic or a claude-<name> command.")
+                    Text("Kept in the Keychain and given to your accounts when you open them from Ornetic or with a terminal command.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -416,11 +416,14 @@ struct ServerSheet: View {
     @ViewBuilder func confirmBox(_ c: Confirm) -> some View {
         let on = serverId.map(model.accounts(on:)) ?? []
         let who = on.isEmpty ? "No account has it yet." : "\(on.count == 1 ? "It's" : "It's on") \(on.count == 1 ? "on \(model.input?.called(on[0]) ?? on[0])" : Copy.count(on.count, "account") + " (\(model.input?.names(on) ?? ""))")."
+        let hasClaude = on.contains { model.identity($0)?.isClaude == true }
         VStack(alignment: .leading, spacing: 10) {
             Text(c == .delete ? "Delete \(original.name)?" : "Rename \(original.name) to \(draft.name)?").font(.headline)
             Text(c == .delete ? "It's removed from every account. \(who)" : "Every account gets the new name. \(who)")
-            Text("Connector logins for \(original.name) and permission rules like mcp__\(original.name)__* stop working there.")
-                .foregroundStyle(.secondary)
+            if hasClaude {
+                Text("Connector logins for \(original.name) and permission rules like mcp__\(original.name)__* stop working there.")
+                    .foregroundStyle(.secondary)
+            }
             Text("You can undo this afterwards.").foregroundStyle(.secondary)
             HStack {
                 Button("Cancel") { confirming = nil }.accessibilityIdentifier("server.confirm.cancel")

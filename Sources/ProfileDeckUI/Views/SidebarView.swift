@@ -28,14 +28,21 @@ struct SidebarView: View {
                 // accounts from the next.
                 let claude = model.accounts.filter { $0.tool == .claude }
                 let codex = model.accounts.filter { $0.tool == .codex }
+                let grok = model.accounts.filter { $0.tool == .grok }
                 let antigravity = model.accounts.filter { $0.tool == .antigravity }
                 Section {
                     ForEach(claude) { accountRow($0) }
-                    if codex.isEmpty && antigravity.isEmpty { addAccount }
+                    if codex.isEmpty && grok.isEmpty && antigravity.isEmpty { addAccount }
                 }
                 if !codex.isEmpty {
                     Section {
                         ForEach(codex) { accountRow($0) }
+                        if grok.isEmpty && antigravity.isEmpty { addAccount }
+                    }
+                }
+                if !grok.isEmpty {
+                    Section {
+                        ForEach(grok) { accountRow($0) }
                         if antigravity.isEmpty { addAccount }
                     }
                 }

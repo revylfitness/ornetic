@@ -27,7 +27,7 @@ extension MenuBarModel {
         case .button(let id, let title):
             return allProblems.first { $0.id == id }?.buttons.first { $0.title == title }?.action
         case .more: return .show(nil)
-        case .row(let slug): return (claudeRows + codexRows).first { $0.id == slug }?.action
+        case .row(let slug): return (claudeRows + codexRows + grokRows + antigravityRows).first { $0.id == slug }?.action
         case .open: return .show(nil)
         case .settings: return .settings
         case .quit: return .quit

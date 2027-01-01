@@ -20,18 +20,22 @@ public struct DeckInput: Sendable, Equatable {
     public var knownAccounts: Set<String>?
     /// Plugin sync: what's listed, what's installed where, and past runs.
     public var codexPlugins: CodexPluginReport = .init()
+    public var grokPlugins: GrokPluginReport = .init()
+    public var grokAccountPlugins: [String: [GrokPluginInfo]] = [:]
     public var antigravityPlugins: [String: [AntigravityPluginInfo]] = [:]
     public var plugins: PluginSyncSnapshot
 
     public init(env: PDEnvironment, scan: MachineScan, catalog: Catalog?, report: DriftReport?, settings: AppSettings,
                 plans: [ChangePlan] = [], journal: [JournalEntry] = [], secrets: Set<String> = [], pluginServers: [String: [PluginServer]] = [:],
                 shared: SharedFiles? = nil, knownAccounts: Set<String>? = nil, plugins: PluginSyncSnapshot = .empty, codexPlugins: CodexPluginReport = .init(),
+                grokPlugins: GrokPluginReport = .init(), grokAccountPlugins: [String: [GrokPluginInfo]] = [:],
                 antigravityPlugins: [String: [AntigravityPluginInfo]] = [:]) {
         self.env = env; self.scan = scan; self.catalog = catalog; self.report = report; self.settings = settings
         self.plans = plans; self.journal = journal; self.secrets = secrets; self.pluginServers = pluginServers
         self.shared = shared ?? SharedFiles(folder: env.defaultFolder)
         self.knownAccounts = knownAccounts
-        self.plugins = plugins; self.codexPlugins = codexPlugins; self.antigravityPlugins = antigravityPlugins
+        self.plugins = plugins; self.codexPlugins = codexPlugins; self.grokPlugins = grokPlugins
+        self.grokAccountPlugins = grokAccountPlugins; self.antigravityPlugins = antigravityPlugins
     }
 
     /// Reads the machine. `catalogOverride` computes the report for a server list that isn't saved yet.
@@ -42,11 +46,16 @@ public struct DeckInput: Sendable, Equatable {
         let secrets = Set(store.list().map { r in r.identitySlug.map { "\($0)/\(r.name)" } ?? r.name })
         var plugins: [String: [PluginServer]] = [:]
         var agyPlugins: [String: [AntigravityPluginInfo]] = [:]
+        var grokAcctPlugins: [String: [GrokPluginInfo]] = [:]
         for i in scan.identities {
             if i.isAntigravity {
                 let r = AntigravityPlugins.read(folder: i.dir)
                 plugins[i.slug] = r.pluginServers
                 agyPlugins[i.slug] = r.plugins
+            } else if i.isGrok {
+                let r = GrokPlugins.read(folder: i.dir)
+                plugins[i.slug] = r.pluginServers
+                grokAcctPlugins[i.slug] = r.plugins
             } else {
                 plugins[i.slug] = PluginInventory.read(identity: i).pluginServers
             }
@@ -60,7 +69,8 @@ public struct DeckInput: Sendable, Equatable {
                          shared: SharedFiles.read(env: env, identities: scan.identities),
                          knownAccounts: KnownAccounts.load(env),
                          plugins: PluginSyncSnapshot.build(env: env, runner: runner, orgManaged: orgManaged, now: Date()),
-                         codexPlugins: CodexPluginReport.read(env), antigravityPlugins: agyPlugins)
+                         codexPlugins: CodexPluginReport.read(env), grokPlugins: GrokPluginReport.read(env),
+                         grokAccountPlugins: grokAcctPlugins, antigravityPlugins: agyPlugins)
     }
 
     /// Newest first. The history file is append-only, so its order breaks ties between changes made in the same second.

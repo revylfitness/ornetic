@@ -7,40 +7,49 @@ extension Presenter {
     /// A Codex account is shown.
     public static func hasCodex(_ i: DeckInput) -> Bool { i.visible.contains(where: \.isCodex) }
 
+    /// A Grok Build account is shown.
+    public static func hasGrok(_ i: DeckInput) -> Bool { i.visible.contains(where: \.isGrok) }
+
     /// An Antigravity account is shown.
     public static func hasAntigravity(_ i: DeckInput) -> Bool { i.visible.contains(where: \.isAntigravity) }
 
-    /// More than just Claude accounts are shown (Codex and/or Antigravity).
-    public static func hasOtherTools(_ i: DeckInput) -> Bool { hasCodex(i) || hasAntigravity(i) }
+    /// More than just Claude accounts are shown (Codex, Grok Build and/or Antigravity).
+    public static func hasOtherTools(_ i: DeckInput) -> Bool { hasCodex(i) || hasGrok(i) || hasAntigravity(i) }
 
     /// Codex is on this Mac (an account, its command or its service): New Account offers the choice only then.
     public static func codexAvailable(_ i: DeckInput) -> Bool {
         i.scan.identities.contains(where: \.isCodex) || i.env.codexCommand != nil || i.env.codexService != nil
     }
 
-    /// "Claude", "Codex" or "Antigravity", for "Open …", "Opens … in" and "Needs a login in …".
+    /// Grok Build is on this Mac (an account, its command or desktop app): New Account offers the choice only then.
+    public static func grokAvailable(_ i: DeckInput) -> Bool {
+        i.scan.identities.contains(where: \.isGrok) || i.env.grokCommand != nil || i.env.grokApp != nil
+    }
+
+    /// "Claude", "Codex", "Grok Build" or "Antigravity", for "Open …", "Opens … in" and "Needs a login in …".
     public static func appName(_ tool: Identity.Tool) -> String { tool.appName }
 
-    /// The heading over Claude's accounts on a page. With Codex or Antigravity shown, each group is named after
-    /// its app ("Claude Code", "Codex", "Antigravity"); without another app there is nothing to tell apart, so it stays "Accounts".
+    /// The heading over Claude's accounts on a page. With another app shown, each group is named after
+    /// its app; without another app there is nothing to tell apart, so it stays "Accounts".
     public static func claudeAccountsHeading(_ i: DeckInput) -> String { hasOtherTools(i) ? "Claude Code" : "Accounts" }
 
     /// The heading over Codex's accounts on a page.
     public static let codexAccountsHeading = "Codex"
 
+    /// The heading over Grok Build's accounts on a page.
+    public static let grokAccountsHeading = "Grok Build"
+
     /// The heading over Antigravity's accounts on a page.
     public static let antigravityAccountsHeading = "Antigravity"
 
-    /// "Claude", "Claude or Codex", "Claude or Antigravity", or "Claude, Codex or Antigravity".
+    /// "Claude", "Claude or Codex", "Claude, Codex or Grok Build", etc.
     static func appChoices(_ i: DeckInput) -> String {
         var names = ["Claude"]
         if hasCodex(i) { names.append("Codex") }
+        if hasGrok(i) { names.append("Grok Build") }
         if hasAntigravity(i) { names.append("Antigravity") }
-        switch names.count {
-        case 1: return names[0]
-        case 2: return "\(names[0]) or \(names[1])"
-        default: return "\(names[0]), \(names[1]) or \(names[2])"
-        }
+        if names.count == 1 { return names[0] }
+        return names.dropLast().joined(separator: ", ") + " or " + names.last!
     }
 
     // MARK: MCP Servers
@@ -75,22 +84,33 @@ extension Presenter {
         return "Kept in the Keychain. Codex gets it when you open it from Ornetic or with a codex-<name> command. The ChatGPT app and the plain codex command don't."
     }
 
+    /// Under a shared server's Grok Build accounts, when Grok Build needs one of its keys from the environment.
+    public static func grokKeyNote(name: String, id: String?, _ i: DeckInput) -> String? {
+        guard let id, let s = i.catalog?.servers[id],
+              !EnvHelper.neededKeys(sharedDefinition(id, name: name, i) ?? s.def, tool: .grok).isEmpty,
+              i.visible.contains(where: { $0.isGrok && serverSwitch(name: name, id: id, slug: $0.slug, i).isOn }) else { return nil }
+        return "Kept in the Keychain. Grok Build gets it when you open it from Ornetic or with a grok-<name> command. A plain grok command doesn't."
+    }
+
     /// Under "All Accounts" in the Add Server sheet.
     public static func allAccountsNote(_ i: DeckInput) -> String? {
         let codex = i.keptInStep.filter { i.identity($0)?.isCodex == true }
+        let grok = i.keptInStep.filter { i.identity($0)?.isGrok == true }
         let agy = i.keptInStep.filter { i.identity($0)?.isAntigravity == true }
-        switch (codex.isEmpty, agy.isEmpty) {
-        case (true, true): return nil
-        case (false, true):
-            return i.env.chatGPTApp != nil && codex.contains("codex") ? "All Accounts includes Codex, which the ChatGPT app also uses."
-                : "All Accounts includes Codex."
-        case (true, false):
-            return "All Accounts includes Antigravity."
-        case (false, false):
-            return i.env.chatGPTApp != nil && codex.contains("codex")
-                ? "All Accounts includes Codex (which the ChatGPT app also uses) and Antigravity."
-                : "All Accounts includes Codex and Antigravity."
+        var parts: [String] = []
+        if !codex.isEmpty {
+            let chatGPT = i.env.chatGPTApp != nil && codex.contains("codex")
+            if chatGPT {
+                parts.append(grok.isEmpty && agy.isEmpty ? "Codex, which the ChatGPT app also uses" : "Codex (which the ChatGPT app also uses)")
+            } else {
+                parts.append("Codex")
+            }
         }
+        if !grok.isEmpty { parts.append("Grok Build") }
+        if !agy.isEmpty { parts.append("Antigravity") }
+        guard !parts.isEmpty else { return nil }
+        let joined = parts.count == 1 ? parts[0] : parts.dropLast().joined(separator: ", ") + " and " + parts.last!
+        return "All Accounts includes \(joined)."
     }
 
     /// What the New Account sheet says a new account starts with.
@@ -114,6 +134,32 @@ extension Presenter {
             out.append("Also used by the ChatGPT app. Changes to shared servers also change Codex in the ChatGPT app.")
         }
         out.append("Projects can add their own servers in Codex.")
+        return out
+    }
+
+    /// The lines under a Grok Build account's Shared Setup: compat inheritance notes, desktop app note, and project servers.
+    public static func grokAccountNotes(slug: String, _ i: DeckInput) -> [String] {
+        guard let a = i.identity(slug), a.isGrok else { return [] }
+        var out: [String] = []
+        let compat = i.shared.grok[slug]?.compat ?? i.scan.status(slug)?.config.grokCompat ?? GrokCompat()
+        var inherited: [String] = []
+        if compat.claude.mcps || compat.claude.skills || compat.claude.agents || compat.claude.rules || compat.claude.hooks {
+            inherited.append("Claude")
+        }
+        if compat.cursor.mcps || compat.cursor.skills || compat.cursor.agents || compat.cursor.rules || compat.cursor.hooks {
+            inherited.append("Cursor")
+        }
+        if compat.codex.skills || compat.codex.hooks {
+            inherited.append("Codex")
+        }
+        if !inherited.isEmpty {
+            let list = inherited.count == 1 ? inherited[0] : inherited.dropLast().joined(separator: ", ") + " and " + inherited.last!
+            out.append("This account also reads \(list) files unless turned off in config.toml.")
+        }
+        if a.isDefault, i.env.grokApp != nil {
+            out.append("Grok Build desktop app is also installed on this Mac.")
+        }
+        out.append("Projects can add their own servers in Grok Build.")
         return out
     }
 

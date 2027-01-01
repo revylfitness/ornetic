@@ -28,8 +28,12 @@ extension UITest {
             model.loadNow()
             controller = MenuBarController(model: model, windows: windows)
             let m = model, done = Harness.Done()
-            Task { await m.adoptCodexIfNeeded(); done.yes = true }
-            _ = wait("Codex to be added") { done.yes }
+            Task {
+                await m.adoptCodexIfNeeded()
+                await m.adoptGrokIfNeeded()
+                done.yes = true
+            }
+            _ = wait("Codex and Grok Build to be added") { done.yes }
             // As in the menu bar with every window closed.
             model.windowShowing(false)
         }

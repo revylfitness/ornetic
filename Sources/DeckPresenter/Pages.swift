@@ -145,7 +145,7 @@ extension Presenter {
         if let why = status.config.leftAlone(name) ?? i.report?.desired[slug]?[name]?.unsupported {
             return AccountSwitch(.none(why))
         }
-        if i.scan.identity(slug)?.isAntigravity == true, actual == nil,
+        if (i.scan.identity(slug)?.isAntigravity == true || i.scan.identity(slug)?.isGrok == true), actual == nil,
            let ps = i.pluginServers[slug]?.first(where: { $0.server == name }) {
             return AccountSwitch(.none("From \(ps.plugin) plugin"))
         }
@@ -164,7 +164,7 @@ extension Presenter {
         }
         guard let row else {
             guard let actual else { return AccountSwitch(.toggle(false, nil, false)) }
-            return separate(actual, id: id, name: name, i)
+            return separate(actual, id: id, name: name, slug: slug, i)
         }
         switch row.state {
         case .inSync, .matchesUnmanaged: return on()
@@ -177,14 +177,17 @@ extension Presenter {
         case .unmanaged:
             guard let actual = row.actual else { return AccountSwitch(.toggle(false, nil, false)) }
             if row.desired != nil { return AccountSwitch(.replace("Uses a different version")) }
-            return separate(actual, id: id, name: name, i)
+            return separate(actual, id: id, name: name, slug: slug, i)
         }
     }
 
     /// An account that has a server of this name without sharing it.
-    private static func separate(_ actual: JSONValue, id: String, name: String, _ i: DeckInput) -> AccountSwitch {
-        if let shared = sharedDefinition(id, name: name, i), Normalizer.equal(actual, shared) {
-            return AccountSwitch(.toggle(false, "Added separately", false))
+    private static func separate(_ actual: JSONValue, id: String, name: String, slug: String, _ i: DeckInput) -> AccountSwitch {
+        if let shared = sharedDefinition(id, name: name, i) {
+            let same = i.scan.identity(slug)?.isGrok == true
+                ? GrokBackend.equal(actual, shared)
+                : Normalizer.equal(actual, shared)
+            if same { return AccountSwitch(.toggle(false, "Added separately", false)) }
         }
         return AccountSwitch(.replace("Uses a different version"))
     }
@@ -211,15 +214,16 @@ extension Presenter {
     public static func replaceServerConfirmation(name: String, slug: String, _ i: DeckInput) -> Confirmation {
         var message = "The shared version takes the place of the one this account has. The old one is kept in a backup, and you can undo this."
         if let extra = extraAddressSettings(name: name, slug: slug, i) {
-            message = "Codex's version has extra settings in its address (\(extra.joined(separator: ", "))). The shared version doesn't, so replacing it may allow more. " + message
+            message = "\(app(slug, i))'s version has extra settings in its address (\(extra.joined(separator: ", "))). The shared version doesn't, so replacing it may allow more. " + message
         }
         return Confirmation(title: "Replace “\(name)” on “\(i.name(slug))”?", message: message)
     }
 
-    /// For a Codex account: the names of settings in its version's address that the shared version's address
+    /// For a Codex or Grok Build account: the names of settings in its version's address that the shared version's address
     /// lacks (`?project_ref=…&read_only=…`). Only the names, never their values. nil when there are none.
     static func extraAddressSettings(name: String, slug: String, _ i: DeckInput) -> [String]? {
-        guard i.scan.identity(slug)?.isCodex == true, let mine = i.scan.status(slug)?.config.mcpServers[name],
+        guard let tool = i.scan.identity(slug)?.tool, tool == .codex || tool == .grok,
+              let mine = i.scan.status(slug)?.config.mcpServers[name],
               let id = serverId(named: name, i), let shared = sharedDefinition(id, name: name, i) else { return nil }
         func names(_ d: JSONValue) -> Set<String> {
             guard let u = d.objectValue?["url"]?.stringValue, let items = URLComponents(string: u)?.queryItems else { return [] }
@@ -242,6 +246,7 @@ extension Presenter {
             : on.count == 1 ? "It's on \(i.called(on[0]))."
             : "It's on \(Copy.count(on.count, "account")) (\(i.names(on)))."
         let codex = on.filter { i.scan.identity($0)?.isCodex == true }
+        let grok = on.filter { i.scan.identity($0)?.isGrok == true }
         let agy = on.filter { i.scan.identity($0)?.isAntigravity == true }
         let claude = on.filter { i.scan.identity($0)?.isClaude == true }
         // Only where Codex has the shared version: the ChatGPT app reads the default Codex's file too.
@@ -249,11 +254,12 @@ extension Presenter {
         if !codex.isEmpty {
             included.append(i.env.chatGPTApp != nil && codex.contains("codex") ? "Codex and the ChatGPT app" : "Codex")
         }
+        if !grok.isEmpty { included.append("Grok Build") }
         if !agy.isEmpty { included.append("Antigravity") }
         let removed: String = switch included.count {
         case 0: "It's removed from every account."
         case 1: "It's removed from every account, including \(included[0])."
-        default: "It's removed from every account, including \(included[0]) and \(included[1])."
+        default: "It's removed from every account, including \(included.dropLast().joined(separator: ", ")) and \(included.last!)."
         }
         let rules = claude.isEmpty ? "" : " Connector logins for \(name) and permission rules like mcp__\(name)__* stop working there."
         return Confirmation(title: "Remove “\(name)”?",
@@ -367,7 +373,7 @@ extension Presenter {
         // A Codex account that has the server but no switch for it (Codex sends it as written) still has it.
         let listed = Set(Deck.accounts(for: id, catalog: i.catalog ?? Catalog(), slugs: i.keptInStep))
         let held = Set(rows.filter {
-            if case .none = $0.state.control { $0.tool == .codex && listed.contains($0.id) && i.scan.status($0.id)?.config.mcpServers[name] != nil } else { false }
+            if case .none = $0.state.control { ($0.tool == .codex || $0.tool == .grok) && listed.contains($0.id) && i.scan.status($0.id)?.config.mcpServers[name] != nil } else { false }
         }.map(\.id))
         let counted = rows.filter { if case .toggle = $0.state.control { true } else { held.contains($0.id) } }
         let on = counted.filter { $0.state.isOn || held.contains($0.id) }.map(\.id), off = counted.filter { !$0.state.isOn && !held.contains($0.id) }.map(\.id)
@@ -391,6 +397,7 @@ extension Presenter {
         let noun = itemName(item)
         if let id = i.scan.identity(slug), !id.isClaude {
             if id.isCodex, let c = i.shared.codex[slug], let s = codexFolderSwitch(item, c, i) { return s }
+            if id.isGrok, let g = i.shared.grok[slug], let s = grokFolderSwitch(item, g, i) { return s }
             if id.isAntigravity, let a = i.shared.antigravity[slug], let s = antigravityFolderSwitch(item, a) { return s }
             return AccountSwitch(.none("\(id.tool.appName) doesn't use the shared \(noun)"), enabled: false)
         }
@@ -430,6 +437,52 @@ extension Presenter {
         i.visible.filter(\.isCodex).compactMap { a in
             guard let c = i.shared.codex[a.slug], let state = codexFolderSwitch(item, c, i) else { return nil }
             return SwitchRow(id: a.slug, name: Copy.name(a), loggedOut: i.scan.status(a.slug)?.kind == .notLoggedIn, state: state, tool: .codex)
+        }
+    }
+
+    /// Grok Build's accounts on the Skills, Agents, and Instructions pages.
+    public static func grokFolderAccounts(_ item: String, _ i: DeckInput) -> [SwitchRow] {
+        i.visible.filter(\.isGrok).compactMap { a in
+            guard let g = i.shared.grok[a.slug], let state = grokFolderSwitch(item, g, i) else { return nil }
+            return SwitchRow(id: a.slug, name: Copy.name(a), loggedOut: i.scan.status(a.slug)?.kind == .notLoggedIn, state: state, tool: .grok)
+        }
+    }
+
+    /// A Grok Build account's switch for shared skills, agents, or instructions.
+    static func grokFolderSwitch(_ item: String, _ g: GrokShared, _ i: DeckInput) -> AccountSwitch? {
+        switch item {
+        case "skills":
+            let c = g.skills
+            if let why = c.folderProblem { return AccountSwitch(.none(why), enabled: false) }
+            if c.sharedCount == 0 { return AccountSwitch(.toggle(false, "No shared skills yet", false), enabled: false) }
+            if c.skillsOn {
+                let n = c.missing.count
+                return AccountSwitch(.toggle(true, n == 0 ? nil : "\(Copy.count(n, "new shared skill")) not added yet", false))
+            }
+            return AccountSwitch(.toggle(false, nil, c.emptyInTheWay > 0))
+        case "agents":
+            let a = g.agents
+            if let why = a.folderProblem { return AccountSwitch(.none(why), enabled: false) }
+            if a.sharedCount == 0 { return AccountSwitch(.toggle(false, "No shared agents yet", false), enabled: false) }
+            if a.agentsOn {
+                let n = a.missing.count
+                return AccountSwitch(.toggle(true, n == 0 ? nil : "\(Copy.count(n, "new shared agent")) not added yet", false))
+            }
+            return AccountSwitch(.toggle(false, nil, false))
+        case "CLAUDE.md":
+            guard i.shared.available.contains("CLAUDE.md") else { return nil }
+            let detail = g.otherInstructions ? "Grok Build also reads CLAUDE.md in this folder." : nil
+            switch g.instructions {
+            case .shared: return AccountSwitch(.toggle(true, nil, false), detail: detail)
+            case .missing: return AccountSwitch(.toggle(false, nil, false), detail: detail)
+            case .ownIdentical: return AccountSwitch(.toggle(false, "Has a separate copy", false), detail: detail)
+            case .ownDifferent: return AccountSwitch(.toggle(false, "Has different instructions", true), detail: detail)
+            case .sharedElsewhere: return AccountSwitch(.toggle(false, "Comes from another folder", true), detail: detail)
+            case .broken: return AccountSwitch(.toggle(false, "Its link is broken", true), detail: detail)
+            case .source, .notInSource: return nil
+            }
+        default:
+            return nil
         }
     }
 
@@ -485,14 +538,14 @@ extension Presenter {
         guard folderSwitch(item, slug: slug, i).asksBeforeOn else { return nil }
         let noun = itemName(item)
         let title = "Replace the \(noun) on “\(i.name(slug))”?"
-        if item == "skills", let c = i.shared.codex[slug] ?? i.shared.antigravity[slug] {
+        if item == "skills", let c = i.shared.codex[slug] ?? i.shared.grok[slug]?.skills ?? i.shared.antigravity[slug] {
             let n = c.emptyInTheWay
             let app = i.scan.identity(slug)?.tool.appName ?? "Codex"
             return Confirmation(title: "Replace empty folders on “\(i.name(slug))”?",
                                 message: "\(app)'s skills folder has \(Copy.count(n, "empty folder")) in the way of shared skills. \(n == 1 ? "It's" : "They're") replaced with links. You can undo this.")
         }
-        let codexStatus = item == "CLAUDE.md" ? i.shared.codex[slug]?.instructions : nil
-        switch codexStatus ?? i.shared.status[slug]?[item] ?? .notInSource {
+        let nonClaudeInstructions = item == "CLAUDE.md" ? (i.shared.codex[slug]?.instructions ?? i.shared.grok[slug]?.instructions) : nil
+        switch nonClaudeInstructions ?? i.shared.status[slug]?[item] ?? .notInSource {
         case .sharedElsewhere:
             return Confirmation(title: title, message: "This account gets its \(noun) from another folder. It will use the shared ones instead. You can undo this.")
         case .broken:
@@ -524,7 +577,7 @@ extension Presenter {
 
     /// Whether a sidebar page gets a warning mark.
     public static func pageNeedsAttention(_ i: DeckInput, _ page: SetupPage) -> Bool {
-        if page == .plugins { return i.plugins.needsAttention || !Findings.codexPlugins(i.codexPlugins).isEmpty }
+        if page == .plugins { return i.plugins.needsAttention || !Findings.codexPlugins(i.codexPlugins).isEmpty || !Findings.grokPlugins(i.grokPlugins).isEmpty }
         if page == .servers {
             if let card = serversCard(i), card.tone == .attention || card.tone == .failed { return true }
             return serversList(i).shared.contains { $0.note?.warning == true }

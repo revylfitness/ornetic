@@ -137,10 +137,12 @@ public struct MenuBarModel: Equatable, Sendable {
     public var claudeHeading: String
     public var claudeRows: [MenuRow]
     public var codexRows: [MenuRow]
+    public var grokRows: [MenuRow] = []
     public var antigravityRows: [MenuRow] = []
     public var fixesEnabled: Bool
 
     public var codexHeading: String { Presenter.codexAccountsHeading }
+    public var grokHeading: String { Presenter.grokAccountsHeading }
     public var antigravityHeading: String { Presenter.antigravityAccountsHeading }
     /// The icon's dot: at least one problem, and nothing else.
     public var dot: Bool { !allProblems.isEmpty }
@@ -155,10 +157,11 @@ public struct MenuBarModel: Equatable, Sendable {
     /// Every string the menu can show, for the banned-word check.
     public var allText: [String] {
         var out = [result?.title, result?.subtitle, undo?.title, undo?.subtitle, busyLine, more, allClear, claudeHeading, codexHeading,
+                   grokRows.isEmpty ? nil : grokHeading,
                    antigravityRows.isEmpty ? nil : antigravityHeading,
                    Self.openTitle, Self.settingsTitle, Self.quitTitle].compactMap { $0 }
         for p in allProblems { out += [p.heading] + [p.subtitle].compactMap { $0 } + p.buttons.map(\.title) }
-        for r in claudeRows + codexRows + antigravityRows { out += [r.name] + [r.subtitle, r.tooltip].compactMap { $0 } }
+        for r in claudeRows + codexRows + grokRows + antigravityRows { out += [r.name] + [r.subtitle, r.tooltip].compactMap { $0 } }
         return out
     }
 }
@@ -209,6 +212,7 @@ extension Presenter {
         return MenuBarModel(result: state.result, undo: state.undo, busyLine: busy, problems: shown, allProblems: all, more: more,
                             allClear: all.isEmpty ? allClearLine(i) : nil, claudeHeading: claudeAccountsHeading(i),
                             claudeRows: rows.filter { $0.tool == .claude }, codexRows: rows.filter { $0.tool == .codex },
+                            grokRows: rows.filter { $0.tool == .grok },
                             antigravityRows: rows.filter { $0.tool == .antigravity },
                             fixesEnabled: state.busy == .idle)
     }
@@ -323,6 +327,7 @@ extension Presenter {
         return i.visible.compactMap { id in
             guard !known.contains(id.slug), c.profiles[id.slug] == nil, !i.settings.keptSeparate.contains(id.slug),
                   !(id.isCodex && id.isDefault && !i.settings.codexAdded),
+                  !(id.isGrok && id.isDefault && !i.settings.grokAdded),
                   !(id.isAntigravity && id.isDefault),
                   let st = i.scan.status(id.slug), case .ok = st.config.status else { return nil }
             let use: MenuAction = id.isClaude ? .useShared(slug: id.slug) : .show(.account(id.slug))
@@ -433,7 +438,19 @@ extension Presenter {
         }
         var out: [MenuProblem] = []
         for f in Findings.codexPlugins(i.codexPlugins) {
-            out.append(problem("plugins/codex/"+f.id, f.kind == .pluginSyncHalted ? .pluginHalted:.pluginsMissing, f.title, f.detail))
+            out.append(problem("plugins/codex/"+f.id, f.kind == .pluginSyncHalted ? .pluginHalted:.pluginsMissing, f.title, clause(f.detail)))
+        }
+        for f in Findings.grokPlugins(i.grokPlugins) {
+            let kind: MenuProblem.Kind
+            switch f.kind {
+            case .pluginSyncHalted: kind = .pluginHalted
+            case .pluginsMissing: kind = .pluginsMissing
+            case .pluginNeedsSetup: kind = .pluginNeedsSetup
+            case .pluginBlocked: kind = .pluginBlocked
+            case .pluginUpdateAvailable: kind = .pluginUpdate
+            default: kind = .pluginBlocked
+            }
+            out.append(problem("plugins/grok/" + f.id, kind, f.title, clause(f.detail)))
         }
         if found.contains(where: { $0.kind == .pluginSyncHalted }) {
             out.append(problem("plugins/halted", .pluginHalted, "Plugin sync stopped",
@@ -542,6 +559,7 @@ extension MenuBarModel {
         }
         group(claudeHeading, claudeRows)
         group(codexHeading, codexRows)
+        group(grokHeading, grokRows)
         group(antigravityHeading, antigravityRows)
         lines += ["", Self.openTitle, "\(Self.settingsTitle)  ⌘,", "—", "\(Self.quitTitle)  ⌘Q"]
         return lines.joined(separator: "\n")

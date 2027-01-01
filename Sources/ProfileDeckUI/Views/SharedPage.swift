@@ -45,6 +45,30 @@ struct SharedPage: View {
                         }
                     }
                 }
+                let grok = Presenter.grokFolderAccounts(item, input)
+                if !grok.isEmpty {
+                    Section {
+                        ForEach(grok) { row in
+                            SwitchLine(state: row.state, title: row.name, key: AppModel.switchKey(item: item, slug: row.id), id: "share.switch.\(row.id)",
+                                       flip: { on in Task { await model.flipShared(item, slug: row.id, on: on) } }) {
+                                RowLabel(name: row.name, caption: row.state.caption, detail: row.state.detail) {
+                                    Monogram(name: row.name, size: 24, dim: row.loggedOut)
+                                }
+                                .accessibilityIdentifier("share.account.\(row.id)")
+                            }
+                        }
+                    } header: {
+                        Text(verbatim: Presenter.grokAccountsHeading)
+                    } footer: {
+                        if page == .skills {
+                            Footer("Shared skills are added next to Grok Build's own. Turning this off removes only those.")
+                                .accessibilityIdentifier("share.grokFooter")
+                        } else if page == .agents {
+                            Footer("Shared agents are added next to Grok Build's own. Turning this off removes only those.")
+                                .accessibilityIdentifier("share.grokAgentsFooter")
+                        }
+                    }
+                }
                 let antigravity = Presenter.antigravityFolderAccounts(item, input)
                 if !antigravity.isEmpty {
                     Section {
