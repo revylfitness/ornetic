@@ -157,6 +157,26 @@ public final class ChangeWatcher: @unchecked Sendable {
                 }
                 continue
             }
+            if i.isGrok {
+                urls.append(i.dir)
+                urls.append(i.dir.appendingPathComponent(CodexSkills.instructions))
+                urls.append(i.dir.appendingPathComponent(CodexSkills.sharedInstructions))
+                urls.append(i.dir.appendingPathComponent("installed-plugins/registry.json"))
+                urls.append(i.dir.appendingPathComponent("plugins"))
+                urls.append(i.dir.appendingPathComponent("marketplace-cache"))
+                urls.append(i.dir.appendingPathComponent("agents"))
+                urls.append(CodexSkills.recordFile(env, slug: i.slug, tool: .grok))
+                let skills = CodexSkills.skillsFolder(codexHome: i.dir)
+                for l in CodexSkills.record(env, slug: i.slug, tool: .grok).links where CodexSkills.validName(l.name) {
+                    urls.append(skills.appendingPathComponent(l.name))
+                }
+                urls.append(GrokAgents.recordFile(env, slug: i.slug))
+                let agents = GrokAgents.agentsFolder(grokHome: i.dir)
+                for l in GrokAgents.record(env, slug: i.slug).links where GrokAgents.validFileName(l.name) {
+                    urls.append(agents.appendingPathComponent(l.name))
+                }
+                continue
+            }
             if i.isAntigravity {
                 urls.append(i.dir)
                 urls.append(i.dir.appendingPathComponent("config.json"))
@@ -194,6 +214,8 @@ public final class ChangeWatcher: @unchecked Sendable {
         }
         // New profile folders: represent the candidate list as fake paths so adds/removes change the fingerprint.
         for c in ProfileScanner.candidateFolders(home: env.home) { urls.append(c) }
+        for c in ProfileScanner.grokCandidateFolders(home: env.home) { urls.append(c) }
+        urls.append(env.defaultGrokHome)
         var seen = Set<String>()
         return urls.filter { seen.insert($0.path).inserted }
     }

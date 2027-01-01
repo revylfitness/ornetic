@@ -22,6 +22,8 @@ public struct SharedFiles: Sendable, Equatable {
     public var difference: [String: [String: String]] = [:]
     /// Codex account → its shared instructions and skills.
     public var codex: [String: CodexShared] = [:]
+    /// Grok Build account → its shared instructions, skills and agents.
+    public var grok: [String: GrokShared] = [:]
     /// Antigravity account → its shared skills.
     public var antigravity: [String: CodexShared] = [:]
 
@@ -36,6 +38,13 @@ public struct SharedFiles: Sendable, Equatable {
         for i in identities where i.isCodex {
             out.codex[i.slug] = CodexShared.read(env: env, identity: i, source: source)
             if out.codex[i.slug]?.instructions == .ownDifferent,
+               let d = difference(i.dir.appendingPathComponent(CodexSkills.instructions), source.appendingPathComponent(CodexSkills.sharedInstructions)) {
+                out.difference[i.slug, default: [:]]["CLAUDE.md"] = d
+            }
+        }
+        for i in identities where i.isGrok {
+            out.grok[i.slug] = GrokShared.read(env: env, identity: i, source: source)
+            if out.grok[i.slug]?.instructions == .ownDifferent,
                let d = difference(i.dir.appendingPathComponent(CodexSkills.instructions), source.appendingPathComponent(CodexSkills.sharedInstructions)) {
                 out.difference[i.slug, default: [:]]["CLAUDE.md"] = d
             }
@@ -135,6 +144,75 @@ public struct CodexShared: Sendable, Equatable {
         c.leftOut = s.blocked.count + s.alreadyHas.count
         c.folderProblem = s.folderProblem
         return c
+    }
+
+    public static func readGrokSkills(env: PDEnvironment, identity: Identity) -> CodexShared {
+        var c = CodexShared()
+        let s = CodexSkills.survey(env, codexHome: identity.dir, tool: .grok)
+        c.skillsOn = CodexSkills.record(env, slug: identity.slug, tool: .grok).on
+        c.sharedCount = s.free.count + s.emptyInTheWay.count + s.blocked.count + s.linked.count + s.alreadyHas.count
+        c.linked = s.linked.count
+        c.missing = s.free.map(\.name)
+        c.emptyInTheWay = s.emptyInTheWay.count
+        c.leftOut = s.blocked.count + s.alreadyHas.count
+        c.folderProblem = s.folderProblem
+        return c
+    }
+}
+
+/// Shared agent links for one Grok Build account (`$GROK_HOME/agents/*.md`).
+public struct GrokAgentsShared: Sendable, Equatable {
+    public var agentsOn = false
+    public var sharedCount = 0
+    public var linked = 0
+    public var missing: [String] = []
+    public var leftOut = 0
+    public var folderProblem: String?
+
+    public init() {}
+
+    public static func read(env: PDEnvironment, identity: Identity) -> GrokAgentsShared {
+        var a = GrokAgentsShared()
+        let s = GrokAgents.survey(env, grokHome: identity.dir)
+        a.agentsOn = GrokAgents.record(env, slug: identity.slug).on
+        a.sharedCount = s.free.count + s.blocked.count + s.linked.count + s.alreadyHas.count
+        a.linked = s.linked.count
+        a.missing = s.free.map(\.name)
+        a.leftOut = s.blocked.count + s.alreadyHas.count
+        a.folderProblem = s.folderProblem
+        return a
+    }
+}
+
+/// A Grok Build account's shared instructions (`AGENTS.md` → `CLAUDE.md`), shared skills, shared agents,
+/// and read-only `[compat.*]` flags.
+public struct GrokShared: Sendable, Equatable {
+    public var instructions: LinkStatus = .notInSource
+    /// `$GROK_HOME/CLAUDE.md` also exists with text alongside `AGENTS.md`.
+    public var otherInstructions = false
+    public var skills: CodexShared = .init()
+    public var agents: GrokAgentsShared = .init()
+    public var compat: GrokCompat = .init()
+
+    public init() {}
+
+    public static func read(env: PDEnvironment, identity: Identity, source: URL) -> GrokShared {
+        var g = GrokShared()
+        g.instructions = LinkInspector.status(name: CodexSkills.instructions, folder: identity.dir, source: source,
+                                              sourceName: CodexSkills.sharedInstructions)
+        let claudeFile = identity.dir.appendingPathComponent(CodexSkills.sharedInstructions)
+        if !FileOps.isDirectory(claudeFile), let h = FileHandle(forReadingAtPath: claudeFile.path) {
+            let d = (try? h.read(upToCount: 65536)) ?? Data()
+            try? h.close()
+            g.otherInstructions = !String(decoding: d, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        g.skills = CodexShared.readGrokSkills(env: env, identity: identity)
+        g.agents = GrokAgentsShared.read(env: env, identity: identity)
+        let cfg = identity.configFile(home: env.home)
+        if !FileOps.isSymlink(cfg), let data = try? Data(contentsOf: cfg), let doc = try? TOMLDocument(data: data) {
+            g.compat = GrokCompat.read(from: doc)
+        }
+        return g
     }
 }
 

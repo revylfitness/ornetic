@@ -34,6 +34,15 @@ public enum OpKind: String, Codable, Sendable, CaseIterable {
         case .marketplaceRemove: return "Remove marketplace"
         }
     }
+
+    /// Item-aware verb so per-agent link lists say "agents" rather than "skills".
+    public func verb(for name: String) -> String {
+        switch (self, name) {
+        case (.linkList, "agents"): return "Add shared agents to"
+        case (.unlinkList, "agents"): return "Remove shared agents from"
+        default: return verb
+        }
+    }
 }
 
 /// One step of a plan. Everything needed to run it and to undo it.
@@ -78,7 +87,7 @@ public struct PlanOp: Codable, Sendable, Equatable, Identifiable {
         self.argument = argument; self.included = included; self.note = note
     }
 
-    public var summary: String { "\(kind.verb) \(name)" }
+    public var summary: String { "\(kind.verb(for: name)) \(name)" }
 }
 
 /// One entry of a link list op: a link `name` → `source`, and what was there before it.

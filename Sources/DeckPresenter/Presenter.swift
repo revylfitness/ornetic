@@ -127,6 +127,10 @@ public enum Intent: Equatable, Sendable {
     case undo(planId: String)
     /// Add the shared skills a Codex account doesn't have yet.
     case codexSkills(slug: String)
+    /// Add the shared skills a Grok Build account doesn't have yet.
+    case grokSkills(slug: String)
+    /// Add the shared agents a Grok Build account doesn't have yet.
+    case grokAgents(slug: String)
     /// Add the shared skills an Antigravity account doesn't have yet.
     case antigravitySkills(slug: String)
 }

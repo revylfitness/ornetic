@@ -280,6 +280,14 @@ public enum ProfileManager {
         try registry.save(env)
         catalog.profiles[i.slug] = nil
         try? FileManager.default.removeItem(at: ManagedState.file(env, slug: i.slug))
+        if i.isCodex || i.isGrok || i.isAntigravity {
+            try? FileManager.default.removeItem(at: CodexSkills.recordFile(env, slug: i.slug, tool: i.tool))
+            try? FileManager.default.removeItem(at: CodexSkills.dir(env, tool: i.tool).appendingPathComponent("\(i.slug).steps.jsonl"))
+        }
+        if i.isGrok {
+            try? FileManager.default.removeItem(at: GrokAgents.recordFile(env, slug: i.slug))
+            try? FileManager.default.removeItem(at: GrokAgents.stepsFile(env, slug: i.slug))
+        }
         return notes
     }
 }

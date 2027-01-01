@@ -110,14 +110,19 @@ extension AppModel {
     /// clicks (or when a confirmation opens), never while drawing.
     public func seen(_ item: String, slug: String) -> FileSeen? {
         guard let input, let i = input.identity(slug) else { return nil }
-        if (i.isCodex || i.isAntigravity) && item == "skills" { return FileSeen(local: Self.codexSkillsPrint(env, i), shared: nil) }
+        if (i.isCodex || i.isGrok || i.isAntigravity) && item == "skills" {
+            return FileSeen(local: Self.codexSkillsPrint(env, i), shared: nil)
+        }
+        if i.isGrok && item == "agents" {
+            return FileSeen(local: Self.grokAgentsPrint(env, i), shared: nil)
+        }
         return FileSeen(local: Self.fingerprint(i.dir.appendingPathComponent(Self.localName(item, i))),
                         shared: Self.fingerprint(input.shared.folder.appendingPathComponent(item)))
     }
 
-    /// The account's own name for a shared item: Codex's instructions are its AGENTS.md.
+    /// The account's own name for a shared item: Codex's and Grok Build's instructions are `AGENTS.md`.
     nonisolated static func localName(_ item: String, _ i: Identity) -> String {
-        i.isCodex && item == CodexSkills.sharedInstructions ? CodexSkills.instructions : item
+        (i.isCodex || i.isGrok) && item == CodexSkills.sharedInstructions ? CodexSkills.instructions : item
     }
 
     /// Where each shared skill stands in a Codex account, in one string, to notice a change since the user looked.
@@ -166,6 +171,59 @@ extension AppModel {
         return result.plan?.status == .applied
     }
 
+    /// Where each shared agent stands in a Grok Build account, to catch concurrent changes before applying.
+    nonisolated static func grokAgentsPrint(_ env: PDEnvironment, _ i: Identity) -> String {
+        let s = GrokAgents.survey(env, grokHome: i.dir)
+        return (s.free.map { "free " + $0.path } + s.linked.map { "linked " + $0.path }
+                + [s.folderProblem ?? ""]).joined(separator: "\n")
+    }
+
+    /// A Grok Build account's shared per-agent links (`$GROK_HOME/agents/*.md`).
+    nonisolated static func grokAgentsPlan(_ env: PDEnvironment, _ identity: Identity, on: Bool, seen: FileSeen?,
+                                           newOnly: Bool = false) throws -> (plan: ChangePlan, catalog: Catalog?)? {
+        if let seen, seen.local != grokAgentsPrint(env, identity) { throw PDError.precondition(staleMessage) }
+        let slug = identity.slug
+        let account = Copy.name(identity)
+        let record = GrokAgents.record(env, slug: slug)
+        let s = GrokAgents.survey(env, grokHome: identity.dir)
+        var op: PlanOp
+        let title: String
+        if on {
+            if let why = s.folderProblem { throw PDError.precondition(why) }
+            let items = GrokAgents.linkItems(s.free)
+            if record.on && items.isEmpty { return nil }
+            op = PlanOp(kind: .linkList, identitySlug: slug, name: "agents", argument: "on")
+            op.linkItems = items
+            title = newOnly ? "Add new shared agents to \(account)" : "Share agents with \(account)"
+        } else {
+            guard record.on || !record.links.isEmpty else { return nil }
+            op = PlanOp(kind: .unlinkList, identitySlug: slug, name: "agents", argument: "off")
+            op.linkItems = record.links
+            title = "Stop sharing agents with \(account)"
+        }
+        return (ChangePlan(title: title, ops: [op]), nil)
+    }
+
+    /// The account status's Add: links the new shared skills a Grok Build account doesn't have yet.
+    @discardableResult
+    public func addNewGrokSkills(_ slug: String) async -> Bool {
+        let result = await run { ctx in
+            guard let identity = ctx.scan.identities.first(where: { $0.slug == slug && $0.isGrok }) else { return nil }
+            return try Self.codexSkillsPlan(ctx.env, identity, on: true, seen: nil, newOnly: true)
+        }
+        return result.plan?.status == .applied
+    }
+
+    /// The account status's Add: links the new shared agents a Grok Build account doesn't have yet.
+    @discardableResult
+    public func addNewGrokAgents(_ slug: String) async -> Bool {
+        let result = await run { ctx in
+            guard let identity = ctx.scan.identities.first(where: { $0.slug == slug && $0.isGrok }) else { return nil }
+            return try Self.grokAgentsPlan(ctx.env, identity, on: true, seen: nil, newOnly: true)
+        }
+        return result.plan?.status == .applied
+    }
+
     /// The account status's Add: links the new shared skills an Antigravity account doesn't have yet.
     @discardableResult
     public func addNewAntigravitySkills(_ slug: String) async -> Bool {
@@ -187,6 +245,10 @@ extension AppModel {
                 // Codex takes the shared skills (one link each, next to its own) and the shared instructions only.
                 if item == "skills" { return try Self.codexSkillsPlan(ctx.env, identity, on: on, seen: seen) }
                 guard item == CodexSkills.sharedInstructions else { throw PDError.refused("Codex doesn't use the shared \(Presenter.itemName(item)).") }
+            } else if identity.isGrok {
+                if item == "skills" { return try Self.codexSkillsPlan(ctx.env, identity, on: on, seen: seen) }
+                if item == "agents" { return try Self.grokAgentsPlan(ctx.env, identity, on: on, seen: seen) }
+                guard item == CodexSkills.sharedInstructions else { throw PDError.refused("Grok Build doesn't use the shared \(Presenter.itemName(item)).") }
             } else if identity.isAntigravity {
                 if item == "skills" { return try Self.codexSkillsPlan(ctx.env, identity, on: on, seen: seen) }
                 throw PDError.refused("Antigravity doesn't use the shared \(Presenter.itemName(item)).")

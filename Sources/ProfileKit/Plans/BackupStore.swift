@@ -40,8 +40,8 @@ public enum BackupStore {
         try FileOps.ensureDirectory(root)
         var items: [Manifest.Item] = []
         var doneFolders = Set<String>()
-        // A Codex account's config.toml gets its own first-write copy (`first-<slug>-…`); its AGENTS.md is kept here.
-        for i in identities where i.isCodex {
+        // A Codex or Grok Build account's config.toml gets its own first-write copy (`first-<slug>-…`); AGENTS.md is kept here.
+        for i in identities where i.isCodex || i.isGrok {
             let p = i.dir.appendingPathComponent(CodexSkills.instructions)
             guard FileOps.entryExists(p) else { continue }
             if FileOps.isSymlink(p) {
