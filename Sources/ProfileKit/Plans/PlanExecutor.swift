@@ -33,22 +33,26 @@ public final class PlanExecutor: @unchecked Sendable {
         self.identities = Dictionary(identities.map { ($0.slug, $0) }, uniquingKeysWith: { a, _ in a })
         self.journal = journal ?? Journal(url: env.journalFile)
         self.codexCheck = CodexCheck(env: env)
+        self.grokCheck = GrokCheck(env: env)
     }
 
-    /// Overrides the backend choice (tests: hooks and pretend owners on a Codex backend).
+    /// Overrides the backend choice (tests: hooks and pretend owners on a Codex or Grok backend).
     var makeBackend: ((Identity) -> ConfigBackend)?
 
     /// How Codex's own builds check a server table before it's written. Tests use a recording fake.
     public var codexCheck: CodexChecking
 
-    /// The backend that reads and writes this account's servers: `.claude.json` through Claude, Codex's `config.toml`,
-    /// or Antigravity's `mcp_config.json`.
+    /// How Grok Build checks a server table before it's written. Tests use a recording fake.
+    public var grokCheck: GrokChecking
+
+    /// The backend that reads and writes this account's servers: `.claude.json` through Claude, Codex's or
+    /// Grok Build's `config.toml`, or Antigravity's `mcp_config.json`.
     func backend(for identity: Identity) -> ConfigBackend {
         if let b = makeBackend?(identity) { return b }
         switch identity.tool {
         case .claude: return ClaudeBackend(env: env, runner: runner, identity: identity)
         case .codex: return CodexBackend(env: env, check: codexCheck, identity: identity)
-        case .grok: return CodexBackend(env: env, check: NoCodexCheck(), identity: identity)
+        case .grok: return GrokBackend(env: env, check: grokCheck, identity: identity)
         case .antigravity: return AntigravityBackend(env: env, identity: identity)
         }
     }

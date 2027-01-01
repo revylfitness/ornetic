@@ -22,6 +22,24 @@ extension TOMLValue {
     public var stringValue: String? { if case .string(let s) = self { return s }; return nil }
     public var tableValue: [String: TOMLValue]? { if case .table(let t) = self { return t }; return nil }
     public var arrayValue: [TOMLValue]? { if case .array(let a) = self { return a }; return nil }
+    public var boolValue: Bool? { if case .bool(let b) = self { return b }; return nil }
+}
+
+/// Deterministic, NaN-safe canonical encoding of a `TOMLValue`, independent of comments, key order,
+/// or inline-table vs section formatting. Shared by `GrokBackend.entryHashes()` and `GPConfig.digest(key:)`.
+public enum TOMLCanonical {
+    public static func encode(_ value: TOMLValue) -> String {
+        switch value {
+        case .string(let s): return "s\(s.utf8.count):\(s);"
+        case .integer(let i): return "i\(i);"
+        case .float(let d): return d.isNaN ? "fNaN;" : "f\(d.bitPattern);"
+        case .bool(let b): return b ? "b1;" : "b0;"
+        case .datetime(let s): return "d\(s.utf8.count):\(s);"
+        case .array(let xs): return "a[\(xs.map(encode).joined())]"
+        case .table(let t):
+            return "t{\(t.keys.sorted().map { "k\($0.utf8.count):\($0)=\(encode(t[$0]!))" }.joined())}"
+        }
+    }
 }
 
 /// A parse failure. `message` is a fixed description and never quotes the file: keys and values in

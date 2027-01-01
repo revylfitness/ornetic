@@ -818,6 +818,25 @@ missing $g Sources/ProfileKit/Codex
 missing $g Sources
 clean $g
 
+g=guard_grok_no_output
+grok=Sources/ProfileKit/Grok/Seeded.swift
+clean $g
+seeded $g "a program run with its output kept" $grok 'let got = Subprocess.run("/bin/ls", [])'
+seeded $g "what a program printed" $grok 'let text = result.stdout'
+seeded $g "what a program printed as errors" $grok 'let text = result.stderr'
+seeded $g "a process of its own" $grok 'let job = Process()'
+seeded $g "the call named only in a comment" $grok '// Subprocess.run( is not used here.'
+seeded $g "a process in a folder inside the Grok code" Sources/ProfileKit/Grok/Parts/Seeded.swift 'let job = Process()'
+seeded $g "a process in a file that is not Swift" Sources/ProfileKit/Grok/seeded.txt 'Process()'
+says $g "the line is shown with its file and its number" "$grok:1:let job = Process()" $grok 'let job = Process()'
+harmless $g "the same things outside the Grok code" $other $'let got = Subprocess.run("/bin/ls", [])\nlet text = got.stdout + got.stderr\nlet job = Process()'
+harmless $g "names that only look like them" $grok $'let a = Subprocess.runs\nlet b = stdout\nlet c = stderr\nlet d = ProcessInfo.processInfo\nlet e = Process.self\n// A process, a subprocess, a run.'
+failing $g grep 1
+failing $g grep 1 $grok 'let job = Process()'
+missing $g Sources/ProfileKit/Grok
+missing $g Sources
+clean $g
+
 g=guard_login_hand_over
 policy=Sources/DeckPresenter/AccountLoginLinkPolicy.swift
 prompt=Sources/DeckPresenter/AccountLoginPrompt.swift
@@ -884,7 +903,7 @@ missing $g Sources
 clean $g
 
 for g in guard_login_argument guard_launcher_quoting guard_login_no_logging guard_login_lock_name guard_login_browser_name guard_login_stream_call guard_login_no_clipboard guard_sources_no_links guard_login_session_file guard_no_web_view \
-    guard_codex_login_file guard_claude_login_file guard_no_log_out guard_no_mcp_list guard_codex_no_output guard_login_hand_over; do
+    guard_codex_login_file guard_claude_login_file guard_no_log_out guard_no_mcp_list guard_codex_no_output guard_grok_no_output guard_login_hand_over; do
   print -r -- "$g: passes when clean, caught ${caught[$g]:-0} seeded cases, passed ${passed[$g]:-0} harmless ones"
 done
 if (( ${#bad} )); then print -rl -- "${bad[@]}"; exit 1; fi

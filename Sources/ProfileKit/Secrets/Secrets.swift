@@ -111,7 +111,10 @@ public enum EnvHelper {
     /// (anything else it sends as written). A server Codex can't have needs nothing there.
     public static func neededKeys(_ def: JSONValue, tool: Identity.Tool) -> [String] {
         switch tool {
-        case .claude, .grok, .antigravity:
+        case .claude, .antigravity:
+            return Catalog.referencedVariables(in: def).filter { !Catalog.hasDefault($0, in: def) }.sorted()
+        case .grok:
+            guard case .success = GrokServer.fromClaude(name: "server", def) else { return [] }
             return Catalog.referencedVariables(in: def).filter { !Catalog.hasDefault($0, in: def) }.sorted()
         case .codex:
             guard case .success(let keys) = CodexServer.fromClaude(def) else { return [] }

@@ -51,6 +51,11 @@ public enum Findings {
                     out.append(Finding(kind: .notLoggedIn, identitySlug: i.slug, severity: .notice, title: "Not logged in",
                                        detail: "No saved Codex login found for \(name). Use Log In to log in."))
                 }
+            } else if i.isGrok {
+                if st.loginNeed != .notNeeded && !st.loginFile, case .ok = st.config.status {
+                    out.append(Finding(kind: .notLoggedIn, identitySlug: i.slug, severity: .notice, title: "Not logged in",
+                                       detail: "No saved Grok Build login found for \(name). Use Log In to log in."))
+                }
             } else if i.isAntigravity {
                 if !st.keychainItem && !st.loginFile, case .ok = st.config.status {
                     out.append(Finding(kind: .notLoggedIn, identitySlug: i.slug, severity: .notice, title: "Not logged in",
@@ -107,7 +112,7 @@ public enum Findings {
             }
         }
         let bdir = i.dir.appendingPathComponent("backups")
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: bdir.path)) ?? [] where i.isCodex && name.hasPrefix("config.toml") {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: bdir.path)) ?? [] where (i.isCodex || i.isGrok) && name.hasPrefix("config.toml") {
             out.append(bdir.appendingPathComponent(name).path)
         }
         for name in (try? FileManager.default.contentsOfDirectory(atPath: bdir.path)) ?? [] where i.isClaude && name.hasPrefix(".claude.json") {

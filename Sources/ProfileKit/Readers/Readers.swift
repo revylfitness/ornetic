@@ -26,6 +26,10 @@ public struct ClaudeConfig: Sendable, Equatable {
     public var fileHash: String?
     /// For a Codex home: what the app needs to know about each server beyond its compared form. Empty for Claude.
     public var codex: [String: CodexServerFacts] = [:]
+    /// For a Grok Build home: per-server facts beyond the compared form. Empty for other tools.
+    public var grok: [String: GrokServerFacts] = [:]
+    /// For a Grok Build home: read-only view of `[compat.*]` inheritance flags. Nil for other tools.
+    public var grokCompat: GrokCompat? = nil
 
     public static let missing = ClaudeConfig(status: .missing, mcpServers: [:], account: nil, connectorsEverConnected: [], needsAuth: [], projectServerCount: 0, fileHash: nil)
 
@@ -75,22 +79,23 @@ public struct CodexServerFacts: Sendable, Equatable {
 }
 
 extension ClaudeConfig {
-    /// Why Ornetic leaves this Codex server alone: it comes with the ChatGPT app, Claude can't use it as
-    /// written, or Codex sends a `${NAME}` as written. Such a server is never compared, written or offered.
-    /// nil for Claude, and for a server Codex doesn't have.
+    /// Why Ornetic leaves this server alone (Codex or Grok Build): ChatGPT-app server, unsupported option,
+    /// unsafe TOML span, or literal `${NAME}` on Codex. Never compared, written or offered.
     public func leftAlone(_ name: String) -> String? {
-        guard let f = codex[name] else { return nil }
-        if f.chatGPTApp { return CodexWords.chatGPTAppServer }
-        if let why = f.unsupported { return why }
-        if !f.literalVariables.isEmpty { return CodexWords.sentAsWritten(f.literalVariables) }
+        if let f = codex[name] {
+            if f.chatGPTApp { return CodexWords.chatGPTAppServer }
+            if let why = f.unsupported { return why }
+            if !f.literalVariables.isEmpty { return CodexWords.sentAsWritten(f.literalVariables) }
+        }
+        if let g = grok[name], let why = g.unsupported { return why }
         return nil
     }
 
-    /// Whether this server can join the shared list from here: not a ChatGPT-app server, and one Claude can use.
-    /// (A server Codex sends `${NAME}` in as written can: Claude fills it in.) Always true for Claude.
+    /// Whether this server can join the shared list from here. Always true for Claude.
     public func canJoinList(_ name: String) -> Bool {
-        guard let f = codex[name] else { return true }
-        return !f.chatGPTApp && f.unsupported == nil
+        if let f = codex[name] { return !f.chatGPTApp && f.unsupported == nil }
+        if let g = grok[name] { return g.unsupported == nil }
+        return true
     }
 }
 

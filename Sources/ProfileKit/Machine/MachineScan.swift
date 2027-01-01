@@ -105,8 +105,7 @@ public struct MachineScan: Sendable, Equatable {
                 statuses[i.slug] = ProfileStatus(identity: i, config: cfg, settings: .none, keychainItem: keychain, sessions: mine,
                                                  loginFile: CodexLoginFile.exists(home: i.dir), loginNeed: CodexLoginNeed.read(home: i.dir))
             case .grok:
-                let cfg = ClaudeConfig(status: FileOps.exists(i.configFile(home: env.home)) ? .ok : .missing, mcpServers: [:],
-                                       account: nil, connectorsEverConnected: [], needsAuth: [], projectServerCount: 0, fileHash: nil)
+                let cfg = GrokBackend(env: env, check: NoGrokCheck(), identity: i).read()
                 statuses[i.slug] = ProfileStatus(identity: i, config: cfg, settings: .none, keychainItem: false, sessions: mine,
                                                  loginFile: CodexLoginFile.exists(home: i.dir), loginNeed: .needed)
             case .antigravity:

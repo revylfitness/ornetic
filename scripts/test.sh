@@ -113,6 +113,7 @@ hit=$(guard_no_log_out) || codex_bad+=("log out: $hit")
 hit=$(guard_no_mcp_list) || codex_bad+=("mcp list: $hit")
 hit=$(guard_login_argument) || codex_bad+=("login argument outside SystemActions.swift: $hit")
 hit=$(guard_codex_no_output) || codex_bad+=("output read in Codex code: $hit")
+hit=$(guard_grok_no_output) || codex_bad+=("output read in Grok code: $hit")
 if (( ${#codex_bad} )); then print -rl -- "${codex_bad[@]}"; failed+=("Codex safety"); fi
 
 step "launch scripts hold only quoted values"

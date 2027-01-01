@@ -613,6 +613,16 @@ guard_codex_no_output() {
   return 1
 }
 
+# Same invariant for Sources/ProfileKit/Grok: the Grok MCP pre-check discards all output via Subprocess.runStatusOnly.
+guard_grok_no_output() {
+  local hit rc
+  hit=$(grep -rnE -- 'Subprocess\.run\(|\.stdout|\.stderr|Process\(\)' Sources/ProfileKit/Grok 2>&1); rc=$?
+  if (( rc > 1 )); then print -r -- "search failed (grep exit $rc): $hit"; return 1; fi
+  [[ -z "$hit" ]] && return 0
+  print -r -- "$hit"
+  return 1
+}
+
 # The login link and the one-time code each leave their own type through one function: handOver() gives the
 # link's address and shown() gives the code's characters. Each function may be named only in the file that
 # holds it and in the one file that uses it: the link's in AccountLoginLinkPolicy.swift and, to open the

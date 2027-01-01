@@ -47,6 +47,11 @@ public enum PlanBuilder {
                     case .success(let cc): d[name] = DesiredServer(catalogId: s.catalogId, canonical: cc)
                     case .failure(let u): d[name] = .unsupported(s.catalogId, u.reason)
                     }
+                case .success(let c) where tools[slug] == .grok:
+                    switch GrokServer.compared(name: name, c) {
+                    case .success(let gc): d[name] = DesiredServer(catalogId: s.catalogId, canonical: gc)
+                    case .failure(let u): d[name] = .unsupported(s.catalogId, u.reason)
+                    }
                 case .success(let c) where tools[slug] == .antigravity:
                     switch AntigravityServer.compared(c) {
                     case .success(let cc): d[name] = DesiredServer(catalogId: s.catalogId, canonical: cc)
@@ -83,26 +88,31 @@ public enum PlanBuilder {
                 let label = i.isClaude ? ".claude.json" : "\(i.tool.appName)'s \(i.tool.configFileName)"
                 warnings.append("\(i.displayName): \(label) can't be read (\(why))")
             }
-            if i.isCodex, var d = desired[i.slug] {
-                // What Codex has decides too: its ChatGPT-app servers and forms the app can't change are never compared.
+            if (i.isCodex || i.isGrok), var d = desired[i.slug] {
+                // What Codex/Grok Build has decides too: servers left alone are never compared.
                 for (name, server) in d {
                     if let why = st.config.leftAlone(name) { d[name] = .unsupported(server.catalogId, why) }
                 }
                 desired[i.slug] = d
             }
-            if i.isAntigravity, var d = desired[i.slug] {
-                // Servers already provided by an enabled Antigravity plugin aren't duplicated into mcp_config.json.
+            if (i.isAntigravity || i.isGrok), var d = desired[i.slug] {
+                // Servers already provided by an enabled Antigravity or Grok Build plugin aren't duplicated.
                 let byName = Dictionary(grouping: pluginServers[i.slug] ?? [], by: \.server)
                 for (name, server) in d where st.config.mcpServers[name] == nil {
                     if let ps = byName[name]?.first { d[name] = .unsupported(server.catalogId, "From \(ps.plugin) plugin") }
                 }
                 desired[i.slug] = d
             }
+            let eq: (JSONValue, JSONValue) -> Bool = switch i.tool {
+            case .codex: CodexBackend.equal
+            case .grok: GrokBackend.equal
+            case .claude, .antigravity: Normalizer.equal
+            }
             rows[i.slug] = DriftEngine.compute(actual: st.config.mcpServers, desired: desired[i.slug] ?? [:],
                                                managed: ManagedState.load(env, slug: i.slug),
                                                pluginServers: pluginServers[i.slug] ?? [], needsAuth: st.config.needsAuth,
                                                unresolved: { n, d in unresolved(i.slug, n, d) },
-                                               equal: i.isCodex ? CodexBackend.equal : Normalizer.equal)
+                                               equal: eq)
         }
         return DriftReport(rows: rows, desired: desired, managed: Set(desired.keys), warnings: warnings)
     }

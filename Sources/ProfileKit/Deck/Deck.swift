@@ -141,6 +141,32 @@ public enum Deck {
         return c
     }
 
+    /// "Add Grok Build": keeps a Grok Build home in step without writing to it. Shared servers it has the same
+    /// stay on; ones it lacks, has differently, or can't take are turned off for it. Its own servers that translate
+    /// become entries on that account only. Nil when the account can't be read.
+    public static func adoptGrok(_ slug: String, scan: MachineScan, catalog base: Catalog,
+                                 report: (Catalog) -> DriftReport) -> Catalog? {
+        guard scan.identity(slug)?.isGrok == true, let st = scan.status(slug), case .ok = st.config.status else { return nil }
+        var c = base
+        setKeepInStep(slug, on: true, catalog: &c)
+        let r = report(c)
+        let rows = Dictionary(r.rows(for: slug).map { ($0.name, $0.state) }, uniquingKeysWith: { a, _ in a })
+        for name in (r.desired[slug] ?? [:]).keys.sorted() {
+            let d = r.desired[slug]![name]!
+            let same = rows[name] == .inSync || rows[name] == .matchesUnmanaged
+            if d.unsupported != nil || d.problem != nil || !same || st.config.leftAlone(name) != nil {
+                exclude(d.catalogId, slug: slug, catalog: &c)
+            }
+        }
+        let shared = Set(c.servers.values.map(\.name))
+        for name in st.config.mcpServers.keys.sorted() where !shared.contains(name) && !name.hasPrefix("plugin:") {
+            guard st.config.canJoinList(name), Resolver.isValidName(name), let def = st.config.mcpServers[name],
+                  case .success = GrokServer.compared(name: name, def) else { continue }
+            include(c.addServer(name: name, def: def), slug: slug, catalog: &c)
+        }
+        return c
+    }
+
     /// Ops that make the app forget every server it tracks in this account (files untouched).
     public static func untrackAll(_ env: PDEnvironment, slug: String) -> [PlanOp] {
         ManagedState.load(env, slug: slug).entries.keys.sorted().map {
