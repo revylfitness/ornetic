@@ -474,7 +474,7 @@ public enum AccountLoginLock {
     /// a group of its own, so the group's id is the tool's process id. An id of 1 or less, a group that is not
     /// the process id, or a time of zero, was never saved by it.
     private static func sound(_ record: Record) -> Bool {
-        record.tool != .antigravity && record.pid > 1 && record.group == record.pid && record.startTime > 0
+        [.claude, .codex].contains(record.tool) && record.pid > 1 && record.group == record.pid && record.startTime > 0
             && record.bootTime > 0
     }
 

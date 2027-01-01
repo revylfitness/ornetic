@@ -107,7 +107,7 @@ public struct MachineScan: Sendable, Equatable {
             case .grok:
                 let cfg = GrokBackend(env: env, check: NoGrokCheck(), identity: i).read()
                 statuses[i.slug] = ProfileStatus(identity: i, config: cfg, settings: .none, keychainItem: false, sessions: mine,
-                                                 loginFile: CodexLoginFile.exists(home: i.dir), loginNeed: .needed)
+                                                 loginFile: CodexLoginFile.exists(home: i.dir), loginNeed: GrokLoginNeed.read(home: i.dir))
             case .antigravity:
                 let cfg = AntigravityBackend(env: env, identity: i).read()
                 statuses[i.slug] = ProfileStatus(identity: i, config: cfg, settings: .none, keychainItem: keychain, sessions: mine,

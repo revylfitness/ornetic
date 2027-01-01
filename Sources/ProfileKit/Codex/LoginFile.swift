@@ -54,3 +54,33 @@ public enum CodexLoginNeed: Sendable, Equatable {
         return provider["requires_openai_auth"] == .bool(true) ? .needed : .notNeeded
     }
 }
+
+/// Whether Grok Build would ask this home for a saved login file.
+public enum GrokLoginNeed {
+    /// Reads only `[auth]` and `[grok_com_config]` from `$GROK_HOME/config.toml` (regular file only).
+    /// A missing or unreadable file reads as `.needed`.
+    public static func read(home: URL) -> CodexLoginNeed {
+        let file = home.appendingPathComponent("config.toml")
+        guard !FileOps.isSymlink(file),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+              attrs[.type] as? FileAttributeType == .typeRegular,
+              ((attrs[.size] as? NSNumber)?.intValue ?? 0) <= CodexBackend.maxBytes,
+              let data = try? Data(contentsOf: file),
+              let doc = try? TOMLDocument(data: data)
+        else { return .needed }
+        return read(root: doc.root)
+    }
+
+    static func read(root: [String: TOMLValue]) -> CodexLoginNeed {
+        if let auth = root["auth"]?.tableValue {
+            if let mode = auth["mode"]?.stringValue?.lowercased(), ["api_key", "env", "external", "none"].contains(mode) {
+                return .notNeeded
+            }
+            if auth["api_key"] != nil || auth["env_key"] != nil { return .notNeeded }
+        }
+        if let cfg = root["grok_com_config"]?.tableValue {
+            if cfg["api_key"] != nil || cfg["env_key"] != nil { return .notNeeded }
+        }
+        return .needed
+    }
+}
