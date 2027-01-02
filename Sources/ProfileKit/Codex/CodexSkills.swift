@@ -61,7 +61,12 @@ public enum CodexSkills {
     // MARK: Places
 
     public static func dir(_ env: PDEnvironment, tool: Identity.Tool = .codex) -> URL {
-        env.appSupport.appendingPathComponent(tool == .antigravity ? "antigravity-skills" : "codex-skills")
+        let folder: String = switch tool {
+        case .codex, .claude: "codex-skills"
+        case .grok: "grok-skills"
+        case .antigravity: "antigravity-skills"
+        }
+        return env.appSupport.appendingPathComponent(folder)
     }
     public static func recordFile(_ env: PDEnvironment, slug: String, tool: Identity.Tool = .codex) -> URL {
         dir(env, tool: tool).appendingPathComponent("\(slug).json")
@@ -117,9 +122,13 @@ public enum CodexSkills {
         }
         let own = skillsFolder(codexHome: codexHome)
         scan(own, skippingShared: true)
-        if tool == .antigravity {
+        switch tool {
+        case .antigravity:
             out.formUnion(AntigravityPlugins.pluginSkillNames(folder: codexHome))
-        } else {
+        case .grok:
+            scan(env.home.appendingPathComponent(".agents/skills"), skippingShared: false)
+            out.formUnion(GrokPlugins.pluginSkillNames(folder: codexHome))
+        case .codex, .claude:
             scan(own.appendingPathComponent(".system"), skippingShared: false)
             scan(env.home.appendingPathComponent(".agents/skills"), skippingShared: false)
         }
@@ -410,7 +419,11 @@ public enum CodexSkills {
             parts.append("\(leftAlone) \(leftAlone == 1 ? "wasn't" : "weren't") added because \(tool.appName)'s skills folder already has something with the same name.")
         }
         if added > 0 {
-            parts.append(tool == .antigravity ? "New Antigravity sessions use them." : reloadNote)
+            switch tool {
+            case .antigravity: parts.append("New Antigravity sessions use them.")
+            case .grok: parts.append("New Grok Build sessions use them.")
+            case .codex, .claude: parts.append(reloadNote)
+            }
         }
         return parts.joined(separator: " ")
     }

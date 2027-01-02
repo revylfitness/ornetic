@@ -58,6 +58,7 @@ import Darwin
                 owner: owner,
                 defaultFolders: [.claude: home.appendingPathComponent(".claude"),
                                  .codex: home.appendingPathComponent(".codex"),
+                                 .grok: home.appendingPathComponent(".grok"),
                                  .antigravity: home.appendingPathComponent(".gemini/config")],
                 dataFolder: dataFolder,
                 policy: policy,
@@ -1462,6 +1463,7 @@ import Darwin
         let codex = try m.account("code", .codex)
         var env = PDEnvironment(home: m.home, appSupport: m.data)
         env.codexSystemConfig = env.home.appendingPathComponent("etc/codex/config.toml")
+        env.grokSystemConfig = env.home.appendingPathComponent("etc/grok/config.toml")
         // Only the places under the throwaway home are kept, so nothing here depends on this Mac. The
         // environment names that home in its standard form, without `/private` in front; it is the same folder.
         m.policy = Probe.Dependencies.policyLocations(env).mapValues { list in
@@ -1534,9 +1536,11 @@ import Darwin
         #expect(deps.limit == 5)
         #expect(deps.dataFolder == home.env.appSupport)
         #expect(deps.defaultFolders == [.claude: home.env.defaultFolder, .codex: home.env.defaultCodexHome,
+                                        .grok: home.env.defaultGrokHome,
                                         .antigravity: home.env.defaultAntigravityHome])
         #expect(deps.cli(.claude) == home.env.claudePath)
         #expect(deps.cli(.codex) == home.env.codexCommand)
+        #expect(deps.cli(.grok) == home.env.grokCommand)
         #expect(deps.cli(.antigravity) == nil)
 
         let claude = try #require(deps.policy[.claude]).map(\.path)
@@ -1551,6 +1555,13 @@ import Darwin
                           etc.appendingPathComponent("managed_config.toml").path,
                           "/Library/Managed Preferences/com.openai.codex.plist",
                           "/Library/Managed Preferences/\(NSUserName())/com.openai.codex.plist"])
+        let grok = try #require(deps.policy[.grok]).map(\.path)
+        let grokEtc = home.env.grokSystemConfig.deletingLastPathComponent()
+        #expect(grok == [home.env.grokSystemConfig.path,
+                         grokEtc.appendingPathComponent("requirements.toml").path,
+                         grokEtc.appendingPathComponent("managed_config.toml").path,
+                         "/Library/Managed Preferences/ai.x.grok.plist",
+                         "/Library/Managed Preferences/\(NSUserName())/ai.x.grok.plist"])
         #expect(deps.policy[.antigravity] == nil)
 
         // With no list on disk the read fails: it is not an empty list.

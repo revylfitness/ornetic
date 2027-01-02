@@ -70,6 +70,7 @@ public enum DemoHome {
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         var env = PDEnvironment(home: root, appSupport: root.appendingPathComponent("AppSupport"), claudePath: URL(fileURLWithPath: "/usr/bin/true"))
         env.codexSystemConfig = root.appendingPathComponent("etc/codex/config.toml")
+        env.grokSystemConfig = root.appendingPathComponent("etc/grok/config.toml")
         try env.ensureAppDirs()
 
         let github = http("https://api.githubcopilot.com/mcp/", headers: ["Authorization": "Bearer ${GITHUB_TOKEN}"])

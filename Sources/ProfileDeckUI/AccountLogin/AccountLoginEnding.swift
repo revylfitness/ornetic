@@ -78,7 +78,7 @@ public enum AccountLoginEnding: Sendable, Equatable {
         switch tool {
         case .claude: e.keychain
         case .codex: e.file
-        case .antigravity: .cantTell
+        case .grok, .antigravity: .cantTell
         }
     }
 
@@ -87,7 +87,7 @@ public enum AccountLoginEnding: Sendable, Equatable {
         switch tool {
         case .claude: e.file
         case .codex: e.keychain
-        case .antigravity: .cantTell
+        case .grok, .antigravity: .cantTell
         }
     }
 

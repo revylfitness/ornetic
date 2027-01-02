@@ -20,7 +20,7 @@ import Testing
     typealias StandIn = AccountLoginRelayStandIn
 
     static let limit: TimeInterval = 10
-    static let policy = AccountLoginLinkPolicy.claudeCode_2_1_348
+    static let policy = AccountLoginLinkPolicy.claudeCode_2_1_358
 
     // MARK: Small tools
 

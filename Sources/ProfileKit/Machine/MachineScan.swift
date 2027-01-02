@@ -42,6 +42,10 @@ public struct ProfileStatus: Sendable, Equatable, Identifiable {
             if keychainItem || loginFile { return .loggedIn }
             return loginNeed == .notNeeded ? .notNeeded : .notLoggedIn
         }
+        if identity.isGrok {
+            if loginFile { return .loggedIn }
+            return loginNeed == .notNeeded ? .notNeeded : .notLoggedIn
+        }
         if identity.isAntigravity {
             return (keychainItem || loginFile) ? .loggedIn : .notLoggedIn
         }
@@ -65,8 +69,11 @@ public struct Probes: Sendable {
 
     public static func live(_ env: PDEnvironment) -> Probes {
         let codex = CodexSessionPaths(standaloneDir: env.defaultCodexHome.appendingPathComponent("packages/standalone"), command: env.codexCommand)
+        let grok = GrokSessionPaths(binDir: env.defaultGrokHome.appendingPathComponent("bin"),
+                                    downloadsDir: env.defaultGrokHome.appendingPathComponent("downloads"),
+                                    command: env.grokCommand)
         return Probes(keychainItemExists: { KeychainProbe.itemExists(service: $0, account: $1) },
-                      sessions: { SessionProbe.sessions(versionsDir: env.claudeVersionsDir, claudePath: env.claudePath, codex: codex, antigravityCommand: env.antigravityCommand) })
+                      sessions: { SessionProbe.sessions(versionsDir: env.claudeVersionsDir, claudePath: env.claudePath, codex: codex, grok: grok, antigravityCommand: env.antigravityCommand) })
     }
 
     public static let none = Probes(keychainItemExists: { _, _ in false }, sessions: { [] })
@@ -85,7 +92,7 @@ public struct MachineScan: Sendable, Equatable {
         let sessions = probes.sessions()
         var statuses: [String: ProfileStatus] = [:]
         for i in identities {
-            let keychain = probes.keychainItemExists(i.keychainService, i.keychainAccount)
+            let keychain = i.isGrok ? false : probes.keychainItemExists(i.keychainService, i.keychainAccount)
             let mine = sessions.filter { $0.matches(i) }
             switch i.tool {
             case .claude:
@@ -97,6 +104,10 @@ public struct MachineScan: Sendable, Equatable {
                 let cfg = CodexBackend(env: env, check: NoCodexCheck(), identity: i).read()
                 statuses[i.slug] = ProfileStatus(identity: i, config: cfg, settings: .none, keychainItem: keychain, sessions: mine,
                                                  loginFile: CodexLoginFile.exists(home: i.dir), loginNeed: CodexLoginNeed.read(home: i.dir))
+            case .grok:
+                let cfg = GrokBackend(env: env, check: NoGrokCheck(), identity: i).read()
+                statuses[i.slug] = ProfileStatus(identity: i, config: cfg, settings: .none, keychainItem: false, sessions: mine,
+                                                 loginFile: CodexLoginFile.exists(home: i.dir), loginNeed: GrokLoginNeed.read(home: i.dir))
             case .antigravity:
                 let cfg = AntigravityBackend(env: env, identity: i).read()
                 statuses[i.slug] = ProfileStatus(identity: i, config: cfg, settings: .none, keychainItem: keychain, sessions: mine,

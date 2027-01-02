@@ -113,6 +113,9 @@ public enum EnvHelper {
         switch tool {
         case .claude, .antigravity:
             return Catalog.referencedVariables(in: def).filter { !Catalog.hasDefault($0, in: def) }.sorted()
+        case .grok:
+            guard case .success = GrokServer.fromClaude(name: "server", def) else { return [] }
+            return Catalog.referencedVariables(in: def).filter { !Catalog.hasDefault($0, in: def) }.sorted()
         case .codex:
             guard case .success(let keys) = CodexServer.fromClaude(def) else { return [] }
             return CodexServer.neededKeys(Dictionary(keys, uniquingKeysWith: { a, _ in a }))
@@ -131,6 +134,7 @@ public enum EnvHelper {
         var exports: [(String, String)] = []
         if let dir = identity.configDirEnv { exports.append(("CLAUDE_CONFIG_DIR", dir)) }
         if let home = identity.codexHomeEnv { exports.append(("CODEX_HOME", home)) }
+        if let home = identity.grokHomeEnv { exports.append(("GROK_HOME", home)) }
         var missing: [String] = []
         if let catalog {
             for v in neededVariables(catalog: catalog, identitySlug: identity.slug, tool: identity.tool) {
@@ -147,6 +151,7 @@ public enum EnvHelper {
             switch identity.tool {
             case .claude: lines.append("unset CLAUDE_CONFIG_DIR")
             case .codex: lines.append("unset CODEX_HOME")
+            case .grok: lines.append("unset GROK_HOME")
             case .antigravity: break
             }
         }

@@ -51,6 +51,11 @@ public enum Findings {
                     out.append(Finding(kind: .notLoggedIn, identitySlug: i.slug, severity: .notice, title: "Not logged in",
                                        detail: "No saved Codex login found for \(name). Use Log In to log in."))
                 }
+            } else if i.isGrok {
+                if st.loginNeed != .notNeeded && !st.loginFile, case .ok = st.config.status {
+                    out.append(Finding(kind: .notLoggedIn, identitySlug: i.slug, severity: .notice, title: "Not logged in",
+                                       detail: "No saved Grok Build login found for \(name). Use Log In to log in."))
+                }
             } else if i.isAntigravity {
                 if !st.keychainItem && !st.loginFile, case .ok = st.config.status {
                     out.append(Finding(kind: .notLoggedIn, identitySlug: i.slug, severity: .notice, title: "Not logged in",
@@ -107,7 +112,7 @@ public enum Findings {
             }
         }
         let bdir = i.dir.appendingPathComponent("backups")
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: bdir.path)) ?? [] where i.isCodex && name.hasPrefix("config.toml") {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: bdir.path)) ?? [] where (i.isCodex || i.isGrok) && name.hasPrefix("config.toml") {
             out.append(bdir.appendingPathComponent(name).path)
         }
         for name in (try? FileManager.default.contentsOfDirectory(atPath: bdir.path)) ?? [] where i.isClaude && name.hasPrefix(".claude.json") {
@@ -190,10 +195,10 @@ public enum ProfileManager {
         // Folder peers are Claude's idea (shared folder-level files); a Codex home is its own.
         let peers = i.isClaude ? scan.groups.folderPeers(of: i).filter { $0 != i.slug } : []
         let st = scan.status(i.slug)
-        // The scan records a login file for Codex only, so Claude Code's is looked for here (presence only).
-        let loginInFolder = i.isCodex ? (st?.loginFile ?? false) : (i.isClaude && ClaudeLoginFile.exists(in: i.dir))
+        // The scan records a login file for Codex and Grok Build, so Claude Code's is looked for here (presence only).
+        let loginInFolder = (i.isCodex || i.isGrok) ? (st?.loginFile ?? false) : (i.isClaude && ClaudeLoginFile.exists(in: i.dir))
         return RemovalPlan(folder: (i.isDefault || !peers.isEmpty) ? nil : i.dir, keychainService: i.keychainService,
-                           keychainItemExists: i.isAntigravity ? false : (st?.keychainItem ?? false),
+                           keychainItemExists: (i.isAntigravity || i.isGrok) ? false : (st?.keychainItem ?? false),
                            runningSessions: st?.sessions.count ?? 0, sharesFolderWith: peers,
                            keychainAccount: i.keychainAccount, loginInFolder: loginInFolder, tool: i.tool)
     }
@@ -204,6 +209,7 @@ public enum ProfileManager {
         let what: String = switch plan.tool {
         case .claude: "Claude Code session"
         case .codex: "Codex session"
+        case .grok: "Grok Build session"
         case .antigravity: "Antigravity session"
         }
         return "Quit the \(n) \(what)\(n == 1 ? "" : "s") open in it first."
@@ -274,6 +280,14 @@ public enum ProfileManager {
         try registry.save(env)
         catalog.profiles[i.slug] = nil
         try? FileManager.default.removeItem(at: ManagedState.file(env, slug: i.slug))
+        if i.isCodex || i.isGrok || i.isAntigravity {
+            try? FileManager.default.removeItem(at: CodexSkills.recordFile(env, slug: i.slug, tool: i.tool))
+            try? FileManager.default.removeItem(at: CodexSkills.dir(env, tool: i.tool).appendingPathComponent("\(i.slug).steps.jsonl"))
+        }
+        if i.isGrok {
+            try? FileManager.default.removeItem(at: GrokAgents.recordFile(env, slug: i.slug))
+            try? FileManager.default.removeItem(at: GrokAgents.stepsFile(env, slug: i.slug))
+        }
         return notes
     }
 }

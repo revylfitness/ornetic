@@ -49,6 +49,7 @@ public enum StatusCommand {
         }
         list(Presenter.claudeAccountsHeading(i), accounts.filter { $0.tool == .claude })
         list(Presenter.codexAccountsHeading, accounts.filter { $0.tool == .codex })
+        list(Presenter.grokAccountsHeading, accounts.filter { $0.tool == .grok })
         list(Presenter.antigravityAccountsHeading, accounts.filter { $0.tool == .antigravity })
         if !servers.isEmpty {
             add("\nServers")

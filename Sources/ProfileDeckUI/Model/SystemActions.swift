@@ -25,11 +25,11 @@ public struct CheckedLogin: Sendable, Equatable {
         self.agreed = agreed
     }
 
-    /// What Terminal is asked to run: `/login` for Claude Code, `login` for Codex. Antigravity has no checked login.
+    /// What Terminal is asked to run: `/login` for Claude Code, `login` for Codex and Grok Build. Antigravity has no checked login.
     public var launch: Launcher.LoginLaunch? {
         switch ref.tool {
         case .claude: Launcher.LoginLaunch(ref: ref, name: name, cli: cli, agreed: agreed, argument: "/login")
-        case .codex: Launcher.LoginLaunch(ref: ref, name: name, cli: cli, agreed: agreed, argument: "login")
+        case .codex, .grok: Launcher.LoginLaunch(ref: ref, name: name, cli: cli, agreed: agreed, argument: "login")
         case .antigravity: nil
         }
     }

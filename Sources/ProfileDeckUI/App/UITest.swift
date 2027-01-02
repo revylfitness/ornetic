@@ -127,6 +127,11 @@ public enum UITest {
             if let text = input.shared.instructions { out.append(text.trimmingCharacters(in: .newlines)) }
             // Plugin and marketplace names are their authors' words.
             for g in input.plugins.report.groups { for id in g.plugins { out += [id.name, id.marketplace, id.description] } }
+            for list in input.grokAccountPlugins.values { for p in list { out += [p.name, p.displayName, p.id, p.marketplace ?? ""] } }
+            for m in input.grokPlugins.members {
+                for r in m.rows { out += [r.grokID, r.claudeID, r.pluginName, r.grokMarketName, r.claudeMarketName] }
+                out += m.extra
+            }
             return out.filter { !$0.isEmpty }
         }
 
@@ -157,10 +162,14 @@ public enum UITest {
             window.setFrameOrigin(FarWindow.place)
             window.orderFrontRegardless() // off-screen; never key, never main, app never activated
             settle()
-            // As at launch: a Codex home is added once before anything else happens (nothing is written to it).
+            // As at launch: Codex and Grok Build default homes are added once before anything else happens.
             let m = model, done = Done()
-            Task { await m.adoptCodexIfNeeded(); done.yes = true }
-            wait("Codex to be added") { done.yes }
+            Task {
+                await m.adoptCodexIfNeeded()
+                await m.adoptGrokIfNeeded()
+                done.yes = true
+            }
+            wait("Codex and Grok Build to be added") { done.yes }
         }
 
         @MainActor final class Done { var yes = false }
@@ -499,21 +508,28 @@ public enum UITest {
             h.check(m.place == .item(.page(page)), "\(page.rawValue) didn't open")
             h.checkWords(h.mainRoot, "\(page.rawValue) page")
             let rows = Presenter.folderAccounts(page.items[0], input)
-            // Claude's accounts first; Codex's on Skills and Instructions, Antigravity's on Skills.
+            // Claude's accounts first; Codex's on Skills and Instructions, Grok Build's on Skills, Agents and Instructions, Antigravity's on Skills.
             let claude = m.accounts.filter { $0.tool == .claude }
             h.check(rows.map(\.id) == claude.map(\.id), "\(page.rawValue) lists \(rows.map(\.id)), not Claude's accounts")
             let codex = Presenter.codexFolderAccounts(page.items[0], input)
+            let grok = Presenter.grokFolderAccounts(page.items[0], input)
             let agy = Presenter.antigravityFolderAccounts(page.items[0], input)
             h.check(codex.isEmpty || page == .skills || page == .instructions, "\(page.rawValue) lists Codex's \(codex.map(\.id))")
+            h.check(grok.isEmpty || page == .skills || page == .agents || page == .instructions, "\(page.rawValue) lists Grok Build's \(grok.map(\.id))")
             h.check(agy.isEmpty || page == .skills, "\(page.rawValue) lists Antigravity's \(agy.map(\.id))")
             for row in m.accounts where row.tool == .codex && !codex.contains(where: { $0.id == row.id }) {
                 h.check(h.node("share.switch.\(row.id)") == nil, "\(page.rawValue) has a switch for Codex's \(row.id)")
             }
+            for row in m.accounts where row.tool == .grok && !grok.contains(where: { $0.id == row.id }) {
+                h.check(h.node("share.switch.\(row.id)") == nil, "\(page.rawValue) has a switch for Grok Build's \(row.id)")
+            }
             for row in m.accounts where row.tool == .antigravity && !agy.contains(where: { $0.id == row.id }) {
                 h.check(h.node("share.switch.\(row.id)") == nil, "\(page.rawValue) has a switch for Antigravity's \(row.id)")
             }
-            for row in rows + codex + agy { checkSwitch(h, row.state, "share.switch.\(row.id)", "\(page.rawValue) for \(row.id)") }
+            for row in rows + codex + grok + agy { checkSwitch(h, row.state, "share.switch.\(row.id)", "\(page.rawValue) for \(row.id)") }
             h.check((h.node("share.codexFooter") != nil) == (page == .skills && !codex.isEmpty), "\(page.rawValue)'s Codex footer is shown wrongly")
+            h.check((h.node("share.grokFooter") != nil) == (page == .skills && !grok.isEmpty), "\(page.rawValue)'s Grok Build skills footer is shown wrongly")
+            h.check((h.node("share.grokAgentsFooter") != nil) == (page == .agents && !grok.isEmpty), "\(page.rawValue)'s Grok Build agents footer is shown wrongly")
             h.check((h.node("share.antigravityFooter") != nil) == (page == .skills && !agy.isEmpty), "\(page.rawValue)'s Antigravity footer is shown wrongly")
             let before = h.actions.log.count
             h.press("share.reveal")
@@ -540,6 +556,19 @@ public enum UITest {
                 }
                 let notes = h.node("account.codexNotes")?.all().flatMap(\.texts).joined(separator: " ") ?? ""
                 for note in Presenter.codexAccountNotes(slug: row.id, input) {
+                    h.check(notes.contains(note), "\(row.id)'s page doesn't say “\(note)”")
+                }
+            } else if row.tool == .grok {
+                checkSwitch(h, Presenter.keepInStepSwitch(slug: row.id, input), "account.share.servers", "\(row.id)'s servers")
+                for page in SetupPage.sharing {
+                    if let g = Presenter.grokFolderAccounts(page.items[0], input).first(where: { $0.id == row.id }) {
+                        checkSwitch(h, g.state, "account.share.\(page.rawValue)", "\(row.id)'s \(page.rawValue)")
+                    } else {
+                        h.check(h.node("account.share.\(page.rawValue)") == nil, "Grok Build's \(row.id) has a \(page.rawValue) switch")
+                    }
+                }
+                let notes = h.node("account.grokNotes")?.all().flatMap(\.texts).joined(separator: " ") ?? ""
+                for note in Presenter.grokAccountNotes(slug: row.id, input) {
                     h.check(notes.contains(note), "\(row.id)'s page doesn't say “\(note)”")
                 }
             } else if row.tool == .antigravity {
@@ -1330,6 +1359,9 @@ public enum UITest {
         case .codex:
             codexFlows(h)
 
+        case .grok:
+            grokFlows(h)
+
         case .thirtyServers:
             h.check(h.mainRoot.all().filter { $0.id.hasPrefix("servers.row.") }.count == m.servers.count, "not every server has a row")
             if let last = m.servers.last {
@@ -1647,5 +1679,48 @@ public enum UITest {
         h.wait("the refusal") { box.done }
         h.check(box.text?.contains("Quit the 1 Codex session open in it first.") == true, "Remove said “\(box.text ?? "nothing")”")
         h.check(fm.fileExists(atPath: made.dir.path) && m.identity("codex-uitest") != nil, "a refused Remove still removed the account")
+    }
+
+    /// Grok Build next to Claude: headings, key note, skills/agents links, server toggle and Undo byte-for-byte.
+    static func grokFlows(_ h: Harness) {
+        let m = h.model
+        guard let grok = m.identity("grok") else { h.fail("no Grok Build account"); return }
+        func isOn(_ id: String) -> Bool? { h.node(id)?.isOn }
+        func text(_ id: String) -> String { h.node(id)?.all().flatMap(\.texts).joined(separator: " ") ?? "" }
+        let file = grok.configFile(home: m.env.home)
+        let beforeBytes = try? Data(contentsOf: file)
+
+        // Toggle `github` on for Grok Build, verify key note and Undo byte-for-byte.
+        h.show(.server("github"))
+        h.check(isOn("server.switch.grok") == false, "github starts on for Grok Build")
+        h.press("server.switch.grok"); h.idle()
+        h.wait("github on for Grok Build") { isOn("server.switch.grok") == true }
+        h.check(text("server.grokKeyNote").contains("grok-<name>"), "server.grokKeyNote missing: “\(text("server.grokKeyNote"))”")
+        h.checkWords(h.mainRoot, "github on for Grok Build")
+        h.undo.undo(); h.idle()
+        h.wait("github undone for Grok Build") { isOn("server.switch.grok") == false }
+        h.check((try? Data(contentsOf: file)) == beforeBytes, "undo didn't restore Grok Build config.toml byte-for-byte")
+
+        // Agents on & off for Grok Build: links top-level lowercase *.md without touching Grok's own triage.md.
+        let agentsDir = grok.dir.appendingPathComponent("agents")
+        let agentsBefore = tree(agentsDir)
+        h.go(.page(.agents))
+        h.check(isOn("share.switch.grok") == false, "Grok Build Agents switch starts on")
+        h.check(text("share.grokAgentsFooter").contains("Shared agents are added next to Grok Build's own."),
+                "Agents page Grok footer says “\(text("share.grokAgentsFooter"))”")
+        h.press("share.switch.grok"); h.idle()
+        h.wait("agents on for Grok Build") { isOn("share.switch.grok") == true }
+        h.check(FileOps.isSymlink(agentsDir.appendingPathComponent("reviewer.md")), "reviewer.md wasn't linked into Grok Build")
+        h.check(FileOps.exists(agentsDir.appendingPathComponent("triage.md")), "Grok Build's own triage.md disappeared")
+        h.checkWords(h.mainRoot, "agents on for Grok Build")
+        h.undo.undo(); h.idle()
+        h.wait("agents undone for Grok Build") { isOn("share.switch.grok") == false }
+        h.check(tree(agentsDir) == agentsBefore, "undo didn't restore Grok Build agents dir: \(tree(agentsDir))")
+
+        // Plugins tab switch to Grok Build works cleanly and passes Copy.banned check.
+        m.pluginProviderTab = .grok
+        h.go(.page(.plugins))
+        h.checkWords(h.mainRoot, "Grok Build plugins tab")
+        m.pluginProviderTab = .claude
     }
 }

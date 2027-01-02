@@ -37,6 +37,15 @@ struct GeneralSettings: View {
         identities.contains { $0.tool == tool && Launcher.shimState($0, env: model.env) == .installed }
     }
     var hasCodex: Bool { identities.contains(where: \.isCodex) }
+    var hasGrok: Bool { identities.contains(where: \.isGrok) }
+
+    var commandsFooter: String {
+        var samples = ["claude-work"]
+        if hasCodex { samples.append("codex-work") }
+        if hasGrok { samples.append("grok-work") }
+        let list = samples.count == 1 ? samples[0] : samples.dropLast().joined(separator: ", ") + " or " + samples.last!
+        return "Type \(list) (or any account's name) in a terminal to start that account with its keys. Needs ~/.local/bin on your PATH."
+    }
 
     /// The lines under the switch for logging in inside Ornetic: one for Claude Code, and one for Codex where
     /// Codex is on this Mac. Each says whether a first login can run inside Ornetic with the tool as it is
@@ -84,11 +93,17 @@ struct GeneralSettings: View {
                     Toggle("codex-<name> commands", isOn: Binding(get: { commandsOn(.codex) }, set: { setCommands($0, tool: .codex) }))
                         .accessibilityIdentifier("settings.codexCommands")
                 }
+                if hasGrok {
+                    Toggle("grok-<name> commands", isOn: Binding(get: { commandsOn(.grok) }, set: { setCommands($0, tool: .grok) }))
+                        .accessibilityIdentifier("settings.grokCommands")
+                    if model.env.grokApp != nil {
+                        Text("Grok Build desktop app is installed on this Mac; grok-<name> commands run the Grok Build CLI.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
             } footer: {
-                Footer(hasCodex
-                       ? "Type claude-work or codex-work (or any account's name) in a terminal to start that account with its keys. Needs ~/.local/bin on your PATH."
-                       : "Type claude-work (or any account's name) in a terminal to start that account with its keys. Needs ~/.local/bin on your PATH.")
+                Footer(commandsFooter)
             }
             let hidden = model.input?.scan.identities.filter { s.hiddenAccounts.contains($0.slug) }.count ?? 0
             if hidden > 0 || s.showHidden {
@@ -114,11 +129,15 @@ struct GeneralSettings: View {
         do {
             if on {
                 let done = try Launcher.installShims(identities, env: model.env, tool: tool)
-                if tool == .claude { s.shimsInstalled = true } else if tool == .codex { s.codexCommands = true }
+                if tool == .claude { s.shimsInstalled = true }
+                else if tool == .codex { s.codexCommands = true }
+                else if tool == .grok { s.grokCommands = true }
                 message = "Added \(Copy.count(done.count, "command")) to \(model.env.localBin.tilde(model.env.home))."
             } else {
                 let gone = Launcher.removeShims(env: model.env, tool: tool)
-                if tool == .claude { s.shimsInstalled = false } else if tool == .codex { s.codexCommands = false }
+                if tool == .claude { s.shimsInstalled = false }
+                else if tool == .codex { s.codexCommands = false }
+                else if tool == .grok { s.grokCommands = false }
                 message = "Removed \(Copy.count(gone.count, "command"))."
             }
         } catch { message = Copy.scrub(error.localizedDescription) }

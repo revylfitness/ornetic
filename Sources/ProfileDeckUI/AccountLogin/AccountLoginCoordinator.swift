@@ -915,7 +915,7 @@ public final class AccountLoginCoordinator {
             let machine = deps.machine()
             var found: [Identity.Tool: Bool] = [:]
             for tool in Identity.Tool.allCases {
-                found[tool] = tool != .antigravity
+                found[tool] = tool != .antigravity && tool != .grok
                     && deps.capabilities.available(tool, switchOn: on, sha256: deps.cli(tool)?.sha256,
                                                    machine: machine)
             }

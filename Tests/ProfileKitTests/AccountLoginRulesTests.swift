@@ -145,7 +145,7 @@ import Testing
                                         case .terminal, .terminalUnchecked, .warn, .dropped:
                                             Issue.record("\(tool) \(state) \(lock) \(target)")
                                         case .startInApp:
-                                            #expect(tool != .antigravity && state == .noLogin && on && cli && window
+                                            #expect(tool != .antigravity && tool != .grok && state == .noLogin && on && cli && window
                                                 && lock == .taken && target == .same && found)
                                         case .refuse:
                                             break
@@ -298,7 +298,7 @@ import Testing
     }
 
     @Test func openTerminalOnAWarningShowsARefusalFromTheEarlierStepsAsItIs() {
-        for tool in Self.both {
+        for tool in Self.both + [.grok] {
             #expect(Rules.sheetTerminal(tool: tool, Self.facts(.hasLogin, lock: .anotherCopy), shownState: .hasLogin, sameCLI: true)
                 == .refuse(.anotherRunning))
             #expect(Rules.sheetTerminal(tool: tool, Self.facts(.hasLogin, lock: .ownAttempt), shownState: .hasLogin, sameCLI: true)
@@ -308,5 +308,23 @@ import Testing
             #expect(Rules.sheetTerminal(tool: tool, Self.facts(.hasLogin, found: false), shownState: .hasLogin, sameCLI: true)
                 == .refuse(.cliMissing))
         }
+    }
+
+    @Test func grokUsesCheckedTerminalLoginAndNeverStartsInApp() {
+        for on in Self.flags {
+            for cli in Self.flags {
+                for window in Self.flags {
+                    #expect(Rules.decide(.logIn, tool: .grok, Self.facts(.noLogin, on: on, cli: cli, window: window)) == .terminal)
+                    #expect(Rules.decide(.windowTerminal, tool: .grok, Self.facts(.noLogin, on: on, cli: cli, window: window)) == .terminal)
+                    #expect(Rules.decide(.logInNow, tool: .grok, Self.facts(.noLogin, on: on, cli: cli, window: window)) == .refuse(.logInNowSkipped))
+                    #expect(Rules.decide(.logIn, tool: .grok, Self.facts(.hasLogin, on: on, cli: cli, window: window)) == .warn(.grokHasLogin))
+                    #expect(Rules.decide(.logIn, tool: .grok, Self.facts(.cantTell, on: on, cli: cli, window: window)) == .warn(.cantTell))
+                    #expect(Rules.decide(.logIn, tool: .grok, Self.facts(.specialSettings, on: on, cli: cli, window: window)) == .warn(.specialSettings))
+                }
+            }
+        }
+        #expect(Rules.decide(.logIn, tool: .grok, Self.facts(.noLogin, found: false)) == .refuse(.cliMissing))
+        #expect(Rules.sheetTerminal(tool: .grok, Self.facts(.hasLogin), shownState: .hasLogin, sameCLI: true) == .terminal)
+        #expect(Rules.sheetTerminal(tool: .grok, Self.facts(.noLogin), shownState: .hasLogin, sameCLI: true) == .refuse(.accountChanged))
     }
 }

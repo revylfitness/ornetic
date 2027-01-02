@@ -11,6 +11,7 @@ final class TestHome {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         var env = PDEnvironment(home: root, appSupport: root.appendingPathComponent("AppSupport"))
         env.codexSystemConfig = root.appendingPathComponent("etc/codex/config.toml")
+        env.grokSystemConfig = root.appendingPathComponent("etc/grok/config.toml")
         self.env = env
         try env.ensureAppDirs()
     }

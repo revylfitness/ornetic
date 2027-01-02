@@ -8,8 +8,8 @@ import Testing
 @Suite struct AccountLoginCapabilitiesTests {
     typealias Caps = AccountLoginCapabilities
 
-    static let claudeHash = "a95db1e78c6bc8c8554f5b88f3db8876b0990f60947bfc394bfd6aab237dedfc"
-    static let codexHash = "f30a99714dc984876864239ef60563949b1e21421a7c9180422f51fd39186bc6"
+    static let claudeHash = "82c0947e258f28cc8531d6d37fb367f06f2731c9bc06368a54038250c34b8d89"
+    static let codexHash = "80203a1d83c9e8ec14ae4089f33adc3cd0d9df1007498cb129f14b2fe811316c"
     static let mac = Caps.Machine(macOSMajor: 27, browser: "com.apple.Safari", browserMajor: 27)
 
     // MARK: The built-in list
@@ -20,12 +20,12 @@ import Testing
         #expect(caps.clis.count == 2)
 
         let claude = try #require(caps.cli(.claude, sha256: Self.claudeHash))
-        #expect(claude.version == "2.1.348" && claude.basis == "2026-12-17")
-        #expect(claude.route == .claudeLink(.claudeCode_2_1_348))
+        #expect(claude.version == "2.1.358" && claude.basis == "2026-12-30")
+        #expect(claude.route == .claudeLink(.claudeCode_2_1_358))
 
         let codex = try #require(caps.cli(.codex, sha256: Self.codexHash))
-        #expect(codex.version == "0.172.0" && codex.basis == "rust-v0.172.0")
-        #expect(codex.route == .codexPrompt(.codex_0_172_0))
+        #expect(codex.version == "0.180.0" && codex.basis == "rust-v0.180.0")
+        #expect(codex.route == .codexPrompt(.codex_0_180_0))
 
         #expect(caps.clis.allSatisfy { $0.isWhole })
         #expect(!caps.clis.contains { $0.tool == .antigravity })
@@ -144,12 +144,12 @@ import Testing
     }
 
     @Test func anEntryThatIsNotWholeNeverMatches() {
-        let good = Caps.CLI(tool: .codex, sha256: Self.codexHash, version: "0.172.0", basis: "rust-v0.172.0",
-                            route: .codexPrompt(.codex_0_172_0))
+        let good = Caps.CLI(tool: .codex, sha256: Self.codexHash, version: "0.180.0", basis: "rust-v0.180.0",
+                            route: .codexPrompt(.codex_0_180_0))
         #expect(good.isWhole)
 
         var wrongRoute = good
-        wrongRoute.route = .claudeLink(.claudeCode_2_1_348)
+        wrongRoute.route = .claudeLink(.claudeCode_2_1_358)
         var noBasis = good
         noBasis.basis = ""
         var shortHash = good

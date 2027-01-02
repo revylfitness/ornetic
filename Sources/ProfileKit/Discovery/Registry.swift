@@ -97,9 +97,28 @@ public enum ProfileScanner {
         return out
     }
 
+    /// Folders matching `~/.grok_<x>` / `~/.grok-<x>` that hold Grok Build's files. Files never count.
+    public static func grokCandidateFolders(home: URL) -> [URL] {
+        guard let names = HomeListing.shared.dotNames(home) else { return [] }
+        var out: [URL] = []
+        for n in names where (n.hasPrefix(".grok_") || n.hasPrefix(".grok-")) && n.count > ".grok_".count {
+            let u = home.appendingPathComponent(n)
+            guard FileOps.isDirectory(u), !FileOps.isSymlink(u) else { continue }
+            if looksLikeGrokHome(u) { out.append(u) }
+        }
+        return out
+    }
+
     /// Whether a folder holds Codex's settings or its login file (existence only).
     public static func looksLikeCodexHome(_ u: URL) -> Bool {
         FileOps.exists(u.appendingPathComponent("config.toml")) || CodexLoginFile.exists(home: u)
+    }
+
+    /// Whether a folder holds Grok Build's settings, login file, plugins or identity marker (existence only).
+    public static func looksLikeGrokHome(_ u: URL) -> Bool {
+        FileOps.exists(u.appendingPathComponent("config.toml")) || CodexLoginFile.exists(home: u)
+            || FileOps.isDirectory(u.appendingPathComponent("installed-plugins"))
+            || FileOps.exists(u.appendingPathComponent("agent_id"))
     }
 
     /// Whether a folder holds Antigravity's global config (`mcp_config.json` or `config.json`).
@@ -108,12 +127,67 @@ public enum ProfileScanner {
             || (FileOps.exists(u.appendingPathComponent("config.json")) && FileOps.isDirectory(u.appendingPathComponent("plugins")))
     }
 
-    /// Which kind a folder the user picked is, from what's inside it. A folder with none of those files is Claude.
-    public static func kind(ofFolder u: URL) -> Identity.Tool {
-        if FileOps.exists(u.appendingPathComponent(".claude.json")) || FileOps.exists(u.appendingPathComponent("settings.json")) { return .claude }
-        if looksLikeCodexHome(u) { return .codex }
+    /// The unmistakable app a folder belongs to, or nil when its contents alone don't say.
+    public static func detectedKind(ofFolder u: URL) -> Identity.Tool? {
+        let base = u.lastPathComponent
+        if base.hasPrefix(".claude") { return .claude }
+        if base.hasPrefix(".codex") { return .codex }
+        if base.hasPrefix(".grok") { return .grok }
+        if FileOps.exists(u.appendingPathComponent(".claude.json")) || FileOps.exists(u.appendingPathComponent("settings.json")) {
+            return .claude
+        }
+        if FileOps.isDirectory(u.appendingPathComponent("installed-plugins"))
+            || FileOps.exists(u.appendingPathComponent("agent_id"))
+            || FileOps.isDirectory(u.appendingPathComponent("build-desktop"))
+            || FileOps.isDirectory(u.appendingPathComponent("marketplace-cache")) {
+            return .grok
+        }
+        if FileOps.isDirectory(u.appendingPathComponent("skills/.system"))
+            || FileOps.isDirectory(u.appendingPathComponent("packages/standalone"))
+            || FileOps.exists(u.appendingPathComponent("cloud-config-bundle-cache.json")) {
+            return .codex
+        }
+        if let keys = configRootKeys(u.appendingPathComponent("config.toml")) {
+            let grokOnly: Set<String> = ["marketplace", "compat", "cli", "ui", "subagents", "memory_v2", "endpoints", "grok_com_config"]
+            let codexOnly: Set<String> = ["model_provider", "model_providers", "cli_auth_credentials_store", "chatgpt_base_url", "openai_base_url", "projects"]
+            if !keys.isDisjoint(with: grokOnly) { return .grok }
+            if !keys.isDisjoint(with: codexOnly) { return .codex }
+        }
         if looksLikeAntigravityHome(u) { return .antigravity }
-        return .claude
+        return nil
+    }
+
+    /// Which kind a folder the user picked is, from what's inside it. An ambiguous TOML/login-file folder keeps
+    /// Codex compatibility unless the caller asked for Grok Build.
+    public static func kind(ofFolder u: URL, fallback: Identity.Tool = .claude) -> Identity.Tool {
+        if let detected = detectedKind(ofFolder: u) { return detected }
+        if FileOps.exists(u.appendingPathComponent("config.toml")) || CodexLoginFile.exists(home: u) {
+            return fallback == .grok ? .grok : .codex
+        }
+        return fallback
+    }
+
+    private static func configRootKeys(_ url: URL) -> Set<String>? {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        let maxBytes = 1 << 20
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size <= maxBytes else { return nil }
+        var data = Data()
+        var buf = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let n = buf.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            if n < 0 {
+                if errno == EINTR { continue }
+                return nil
+            }
+            if n == 0 { break }
+            data.append(contentsOf: buf[0..<n])
+            if data.count > maxBytes { return nil }
+        }
+        guard let doc = try? TOMLDocument(data: data) else { return nil }
+        return Set(doc.root.keys)
     }
 
     /// Discover identities and update the registry (assigning slugs to new ones). Returns visible + hidden identities.
@@ -153,6 +227,14 @@ public enum ProfileScanner {
             seenCodex.insert(f.path)
             add(path: f.path, dir: f, isDefault: false, tool: .codex)
         }
+        if FileOps.isDirectory(env.defaultGrokHome) {
+            add(path: nil, dir: env.defaultGrokHome, isDefault: true, tool: .grok)
+        }
+        var seenGrok = Set<String>()
+        for f in grokCandidateFolders(home: home) {
+            seenGrok.insert(f.path)
+            add(path: f.path, dir: f, isDefault: false, tool: .grok)
+        }
         if FileOps.isDirectory(env.defaultAntigravityHome) {
             add(path: nil, dir: env.defaultAntigravityHome, isDefault: true, tool: .antigravity)
         }
@@ -164,6 +246,7 @@ public enum ProfileScanner {
             let bucket: Set<String> = switch e.tool {
             case .claude: seen
             case .codex: seenCodex
+            case .grok: seenGrok
             case .antigravity: seenAntigravity
             }
             guard let p = e.path, !bucket.contains(p) else { continue }
@@ -179,16 +262,18 @@ public enum ProfileScanner {
             switch tool {
             case .claude: return "Default"
             case .codex: return "Codex"
+            case .grok: return "Grok Build"
             case .antigravity: return "Antigravity"
             }
         }
         if tool == .claude, dir.standardizedFileURL.path == home.appendingPathComponent(".claude").standardizedFileURL.path { return "~/.claude (explicit)" }
-        // ~/.claude_work or ~/.claude-work (~/.codex_work for Codex) -> "work"; anything else shows its path.
+        // ~/.claude_work or ~/.claude-work (~/.codex_work for Codex, ~/.grok_work for Grok Build) -> "work".
         if dir.deletingLastPathComponent().standardizedFileURL.path == home.standardizedFileURL.path {
             let n = dir.lastPathComponent
             let prefixes: [String] = switch tool {
             case .claude: [".claude_", ".claude-"]
             case .codex: [".codex_", ".codex-"]
+            case .grok: [".grok_", ".grok-"]
             case .antigravity: [".antigravity_", ".antigravity-", ".gemini_", ".gemini-"]
             }
             for p in prefixes where n.hasPrefix(p) && n.count > p.count { return String(n.dropFirst(p.count)) }
@@ -248,7 +333,7 @@ final class HomeListing: @unchecked Sendable {
 
     private static func list(_ path: String) -> [String]? {
         (try? FileManager.default.contentsOfDirectory(atPath: path))?
-            .filter { $0.hasPrefix(".claude") || $0.hasPrefix(".codex") }
+            .filter { $0.hasPrefix(".claude") || $0.hasPrefix(".codex") || $0.hasPrefix(".grok") }
             .sorted()
     }
 

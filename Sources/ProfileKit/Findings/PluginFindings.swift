@@ -73,4 +73,27 @@ extension Findings {
                            detail: missing.joined(separator: ", "), paths: missing)
         }
     }
+
+    public static func grokPlugins(_ report: GrokPluginReport) -> [Finding] {
+        var out: [Finding] = report.members.compactMap { member in
+            guard let slug = member.slugs.first else { return nil }
+            let name = member.names.joined(separator: ", ")
+            if !member.incidents.isEmpty {
+                return Finding(kind: .pluginSyncHalted, identitySlug: slug, severity: .notice,
+                               title: "Grok Build plugin sync stopped for " + name,
+                               detail: "Inspect the recorded effects on the Plugins page.")
+            }
+            let missing = member.rows.filter { $0.state == "missing" }.map(\.grokID)
+            guard member.blocked == nil, !missing.isEmpty else { return nil }
+            return Finding(kind: .pluginsMissing, identitySlug: slug, severity: .info,
+                           title: "Plugins missing on " + name,
+                           detail: missing.joined(separator: ", "), paths: missing)
+        }
+        if !report.unavailableIncidents.isEmpty || !report.unavailablePendingMembers.isEmpty {
+            out.insert(Finding(kind: .pluginSyncHalted, identitySlug: "grok-plugins", severity: .notice,
+                               title: "Grok Build plugin sync stopped for a removed account",
+                               detail: "Inspect the recorded effects on the Plugins page."), at: 0)
+        }
+        return out
+    }
 }

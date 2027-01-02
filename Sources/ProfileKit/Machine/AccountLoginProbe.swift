@@ -56,28 +56,34 @@ public enum AccountLoginProbe {
             self.limit = limit
         }
 
+        /// Each tool's default folder for `env`, shared by the live probe and login-reference capture.
+        public static func defaultFolders(for env: PDEnvironment) -> [Identity.Tool: URL] {
+            [.claude: env.defaultFolder, .codex: env.defaultCodexHome, .grok: env.defaultGrokHome,
+             .antigravity: env.defaultAntigravityHome]
+        }
+
         /// The real machine, as `env` describes it.
         public static func live(_ env: PDEnvironment) -> Dependencies {
             Dependencies(
                 registry: { try Registry.loadStrict(env) },
                 keychain: { KeychainProbe.lookup(service: $0, account: $1) },
                 owner: getuid(),
-                defaultFolders: [.claude: env.defaultFolder, .codex: env.defaultCodexHome,
-                                 .antigravity: env.defaultAntigravityHome],
+                defaultFolders: defaultFolders(for: env),
                 dataFolder: env.appSupport,
                 policy: policyLocations(env),
                 cli: { tool in
                     switch tool {
                     case .claude: env.claudePath
                     case .codex: env.codexCommand
+                    case .grok: env.grokCommand
                     case .antigravity: nil
                     }
                 },
                 hashes: .shared)
         }
 
-        /// The policy locations outside an account folder. For Codex these are the system and policy layers
-        /// its loader reads on a Mac; the ones inside the folder are looked for with the settings.
+        /// The policy locations outside an account folder. For Codex and Grok Build these are the system and policy
+        /// layers their loaders read on a Mac; the ones inside the folder are looked for with the settings.
         ///
         /// For Claude Code the last one is the folder of Anthropic profiles in your home folder. It is one
         /// folder for the whole Mac, whichever account folder Claude Code is started with, so a login kept
@@ -87,6 +93,7 @@ public enum AccountLoginProbe {
             let managed = URL(fileURLWithPath: "/Library/Managed Preferences")
             let mine = managed.appendingPathComponent(NSUserName())
             let system = env.codexSystemConfig.deletingLastPathComponent()
+            let grokSystem = env.grokSystemConfig.deletingLastPathComponent()
             return [
                 .claude: [
                     managed.appendingPathComponent("com.anthropic.claudecode.plist"),
@@ -100,6 +107,13 @@ public enum AccountLoginProbe {
                     system.appendingPathComponent("managed_config.toml"),
                     managed.appendingPathComponent("com.openai.codex.plist"),
                     mine.appendingPathComponent("com.openai.codex.plist"),
+                ],
+                .grok: [
+                    env.grokSystemConfig,
+                    grokSystem.appendingPathComponent("requirements.toml"),
+                    grokSystem.appendingPathComponent("managed_config.toml"),
+                    managed.appendingPathComponent("ai.x.grok.plist"),
+                    mine.appendingPathComponent("ai.x.grok.plist"),
                 ],
             ]
         }
@@ -295,7 +309,7 @@ public enum AccountLoginProbe {
             return StoreName(service: base + "-" + String(Hashing.sha256Hex(startPath).prefix(8)), account: nil)
         case .codex:
             return StoreName(service: "Codex Auth", account: "cli|" + String(Hashing.sha256Hex(realPath).prefix(16)))
-        case .antigravity:
+        case .grok, .antigravity:
             return nil
         }
     }
@@ -361,7 +375,7 @@ public enum AccountLoginProbe {
                 }
             }
             return names
-        case .codex, .antigravity:
+        case .codex, .grok, .antigravity:
             return storeName(ref).map { [$0] } ?? []
         }
     }
@@ -379,6 +393,7 @@ public enum AccountLoginProbe {
     /// them is "there", and no further name is asked. Only the system's exact "item not found" for every
     /// name is "not there": one name that could not be asked about makes the answer "can't tell".
     public static func keychainEntry(_ ref: AccountRef, _ deps: Dependencies) -> Answer {
+        if ref.tool == .grok { return .notThere }
         let names = askedNames(ref)
         guard !names.isEmpty else { return .cantTell }
         var failed = false
@@ -409,7 +424,7 @@ public enum AccountLoginProbe {
     static func loginFileName(_ tool: Identity.Tool) -> String? {
         switch tool {
         case .claude: ClaudeLoginFile.fileName
-        case .codex: CodexLoginFile.fileName
+        case .codex, .grok: CodexLoginFile.fileName
         case .antigravity: nil
         }
     }
@@ -464,10 +479,18 @@ public enum AccountLoginProbe {
         }
     }
 
-    /// Policy files inside an account folder: Claude Code's remote settings, and Codex's cloud settings.
+    /// Top-level keys in Grok Build's `config.toml` that change how it logs in or where it sends credentials.
+    static let grokKeys: Set<String> = ["auth", "endpoints", "api_key", "env_key", "base_url", "auth_provider", "endpoint"]
+    static let grokEndpointKeys: Set<String> = ["base_url", "api_url", "endpoint", "api_key", "env_key", "auth_provider", "token"]
+    static let grokModelAuthKeys: Set<String> = ["base_url", "api_key", "env_key", "auth_provider"]
+    static let grokHints = ["apikey", "envkey", "baseurl", "authprovider", "endpoint"]
+
+    /// Policy files inside an account folder: Claude Code's remote settings, Codex's cloud settings, and Grok Build's policy files.
     static let claudeRemoteSettings = "remote-settings.json"
     static let codexCloudCache = "cloud-config-bundle-cache.json"
     static let codexCloudPrefix = "managed-config-"
+    static let grokRequirements = "requirements.toml"
+    static let grokManagedConfig = "managed_config.toml"
 
     /// A settings file longer than this isn't read.
     static let maxSettingsBytes = 4 << 20
@@ -481,7 +504,7 @@ public enum AccountLoginProbe {
         let name: String
         switch ref.tool {
         case .claude: name = "settings.json"
-        case .codex: name = "config.toml"
+        case .codex, .grok: name = "config.toml"
         case .antigravity: return .cantTell
         }
         guard let folder = openFolder(ref) else { return .cantTell }
@@ -503,6 +526,9 @@ public enum AccountLoginProbe {
             paths.append((ref.realPath as NSString).appendingPathComponent(codexCloudCache))
             guard let names = try? FileManager.default.contentsOfDirectory(atPath: ref.realPath) else { return nil }
             if names.contains(where: { $0.hasPrefix(codexCloudPrefix) && $0.hasSuffix(".json") }) { any = true }
+        case .grok:
+            paths.append((ref.realPath as NSString).appendingPathComponent(grokRequirements))
+            paths.append((ref.realPath as NSString).appendingPathComponent(grokManagedConfig))
         case .antigravity:
             return nil
         }
@@ -540,7 +566,12 @@ public enum AccountLoginProbe {
               let logins = loginFiles(ref, deps), !logins.contains(identity(st)),
               let data = bytes(file, limit: maxSettingsBytes)
         else { return nil }
-        return ref.tool == .codex ? codexNamesSpecial(data) : claudeNamesSpecial(data)
+        switch ref.tool {
+        case .claude: return claudeNamesSpecial(data)
+        case .codex: return codexNamesSpecial(data)
+        case .grok: return grokNamesSpecial(data)
+        case .antigravity: return nil
+        }
     }
 
     /// Whether a path ends in a login file's name, under either tool. Upper and lower case count as the same.
@@ -616,6 +647,35 @@ public enum AccountLoginProbe {
     static func codexNamesSpecial(_ data: Data) -> Bool? {
         guard let document = try? TOMLDocument(data: data) else { return nil }
         return document.root.keys.contains { codexKeys.contains($0) || hinted($0, codexHints) }
+    }
+
+    /// Grok Build's settings: TOML, flagging only auth/endpoint overrides without flagging compat, UI,
+    /// marketplaces, plugins, or MCP servers. Nil when it can't be parsed.
+    static func grokNamesSpecial(_ data: Data) -> Bool? {
+        guard let document = try? TOMLDocument(data: data) else { return nil }
+        for (key, value) in document.root {
+            if grokKeys.contains(key) || hinted(key, grokHints) { return true }
+            if key == "grok_com_config", case .table(let t) = value {
+                if tableContainsAny(t, keys: grokEndpointKeys) { return true }
+            }
+            if (key == "model" || key == "models"), case .table(let t) = value {
+                if tableContainsAny(t, keys: grokModelAuthKeys) { return true }
+            }
+        }
+        return false
+    }
+
+    private static func tableContainsAny(_ table: [String: TOMLValue], keys: Set<String>) -> Bool {
+        for (k, v) in table {
+            if keys.contains(k) { return true }
+            if case .table(let sub) = v, tableContainsAny(sub, keys: keys) { return true }
+            if case .array(let items) = v {
+                for item in items {
+                    if case .table(let sub) = item, tableContainsAny(sub, keys: keys) { return true }
+                }
+            }
+        }
+        return false
     }
 
     // MARK: Evidence

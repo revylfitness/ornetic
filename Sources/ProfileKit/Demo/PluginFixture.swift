@@ -15,6 +15,7 @@ public final class PluginFixture {
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         var env = PDEnvironment(home: home, appSupport: home.appendingPathComponent("AppSupport"), claudePath: URL(fileURLWithPath: "/usr/bin/true"))
         env.codexSystemConfig = home.appendingPathComponent("etc/codex/config.toml")
+        env.grokSystemConfig = home.appendingPathComponent("etc/grok/config.toml")
         self.env = env
         try env.ensureAppDirs()
     }

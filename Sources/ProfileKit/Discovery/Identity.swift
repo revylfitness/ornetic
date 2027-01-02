@@ -1,19 +1,21 @@
 import Foundation
 
 /// One account: a Claude Code identity (`.claude.json` plus a folder), a Codex home (`config.toml` plus a folder),
-/// or an Antigravity config (`mcp_config.json` plus `~/.gemini/config`).
+/// a Grok Build home (`config.toml` plus a folder), or an Antigravity config (`mcp_config.json` plus `~/.gemini/config`).
 /// The default Claude identity is "CLAUDE_CONFIG_DIR unset": `~/.claude.json` + `~/.claude/`.
 /// The default Codex home is "CODEX_HOME unset": `~/.codex`.
+/// The default Grok Build home is "GROK_HOME unset": `~/.grok`.
 /// The default Antigravity config is `~/.gemini/config`.
 public struct Identity: Hashable, Sendable, Identifiable, Codable {
     /// Which app an account belongs to. It always comes from the registry, never from the slug.
     public enum Tool: String, Codable, Sendable, Hashable, CaseIterable {
-        case claude, codex, antigravity
-        /// "Claude", "Codex" or "Antigravity", for sentences.
+        case claude, codex, grok, antigravity
+        /// "Claude", "Codex", "Grok Build" or "Antigravity", for sentences.
         public var appName: String {
             switch self {
             case .claude: "Claude"
             case .codex: "Codex"
+            case .grok: "Grok Build"
             case .antigravity: "Antigravity"
             }
         }
@@ -22,6 +24,7 @@ public struct Identity: Hashable, Sendable, Identifiable, Codable {
             switch self {
             case .claude: ".claude.json"
             case .codex: "config.toml"
+            case .grok: "config.toml"
             case .antigravity: "mcp_config.json"
             }
         }
@@ -39,6 +42,7 @@ public struct Identity: Hashable, Sendable, Identifiable, Codable {
     public var id: String { slug }
     public var isClaude: Bool { tool == .claude }
     public var isCodex: Bool { tool == .codex }
+    public var isGrok: Bool { tool == .grok }
     public var isAntigravity: Bool { tool == .antigravity }
     /// The default Claude identity (`~/.claude.json`).
     public var isClaudeDefault: Bool { isDefault && tool == .claude }
@@ -64,27 +68,31 @@ public struct Identity: Hashable, Sendable, Identifiable, Codable {
         tool = try c.decodeIfPresent(Tool.self, forKey: .tool) ?? .claude
     }
 
-    /// The file holding this account's servers: `.claude.json`, Codex's `config.toml`, or Antigravity's `mcp_config.json`.
+    /// The file holding this account's servers: `.claude.json`, Codex/Grok's `config.toml`, or Antigravity's `mcp_config.json`.
     public func configFile(home: URL) -> URL {
         switch tool {
         case .claude: isDefault ? home.appendingPathComponent(".claude.json") : dir.appendingPathComponent(".claude.json")
-        case .codex: dir.appendingPathComponent("config.toml")
+        case .codex, .grok: dir.appendingPathComponent("config.toml")
         case .antigravity: dir.appendingPathComponent("mcp_config.json")
         }
     }
 
-    /// Value for `CLAUDE_CONFIG_DIR`, or nil meaning "unset" (always nil for Codex).
+    /// Value for `CLAUDE_CONFIG_DIR`, or nil meaning "unset" (always nil for other tools).
     public var configDirEnv: String? { tool == .claude && !isDefault ? dir.path : nil }
 
-    /// Value for `CODEX_HOME`, or nil meaning "unset" (always nil for Claude).
+    /// Value for `CODEX_HOME`, or nil meaning "unset" (always nil for other tools).
     public var codexHomeEnv: String? { tool == .codex && !isDefault ? dir.path : nil }
 
-    /// The Keychain service the tool keeps this account's login under.
+    /// Value for `GROK_HOME`, or nil meaning "unset" (always nil for other tools).
+    public var grokHomeEnv: String? { tool == .grok && !isDefault ? dir.path : nil }
+
+    /// The Keychain service the tool keeps this account's login under. Grok Build keeps none in Keychain.
     public var keychainService: String {
         switch tool {
         case .claude:
             isDefault ? "Claude Code-credentials" : "Claude Code-credentials-" + String(Hashing.sha256Hex(dir.path).prefix(8))
         case .codex: "Codex Auth"
+        case .grok: ""
         case .antigravity: "Antigravity Safe Storage"
         }
     }
@@ -93,7 +101,7 @@ public struct Identity: Hashable, Sendable, Identifiable, Codable {
     /// digits of the sha256 of the home's real path). Only ever used to check that the item exists.
     public var keychainAccount: String? {
         switch tool {
-        case .claude, .antigravity: nil
+        case .claude, .grok, .antigravity: nil
         case .codex: "cli|" + String(Hashing.sha256Hex(FileOps.realPath(dir)).prefix(16))
         }
     }
@@ -109,12 +117,13 @@ public struct Identity: Hashable, Sendable, Identifiable, Codable {
 }
 
 public enum Slug {
-    /// Slugs no other folder may take: the default Claude identity, the default Codex home (and `codex-default`),
-    /// and the default Antigravity home (and `agy-default`).
-    public static let reserved: Set<String> = ["default", "codex", "codex-default", "antigravity", "agy-default"]
+    /// Slugs no other folder may take: the default Claude identity, the default Codex home (`codex` / `codex-default`),
+    /// the default Grok Build home (`grok` / `grok-default`), and the default Antigravity home (`antigravity` / `agy-default`).
+    public static let reserved: Set<String> = ["default", "codex", "codex-default", "grok", "grok-default", "antigravity", "agy-default"]
 
     /// Slug for an account folder. Claude: default → "default", explicit ~/.claude → "claude-explicit".
     /// Codex: default → "codex", `~/.codex_work` → "codex-work".
+    /// Grok Build: default → "grok", `~/.grok_work` → "grok-work".
     /// Antigravity: default → "antigravity", custom folder → "antigravity-<name>".
     public static func make(forFolder dir: URL, home: URL, isDefault: Bool, tool: Identity.Tool = .claude) -> String {
         switch tool {
@@ -126,6 +135,10 @@ public enum Slug {
             if isDefault { return "codex" }
             let base = sanitize(stripped(dir.lastPathComponent, prefixes: [".codex_", ".codex-"]))
             return base.hasPrefix("codex-") ? base : "codex-" + base
+        case .grok:
+            if isDefault { return "grok" }
+            let base = sanitize(stripped(dir.lastPathComponent, prefixes: [".grok_", ".grok-"]))
+            return base.hasPrefix("grok-") ? base : "grok-" + base
         case .antigravity:
             if isDefault { return "antigravity" }
             let base = sanitize(stripped(dir.lastPathComponent, prefixes: [".antigravity_", ".antigravity-", ".gemini_", ".gemini-"]))

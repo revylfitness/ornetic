@@ -42,6 +42,7 @@ public enum Launcher {
         switch identity.tool {
         case .claude: claudePath(env)
         case .codex: env.codexCommand?.path ?? "codex"
+        case .grok: env.grokCommand?.path ?? "grok"
         case .antigravity: env.antigravityCommand?.path ?? "agy"
         }
     }
@@ -107,11 +108,12 @@ public enum Launcher {
 
     // MARK: Shims
 
-    /// `claude-default` / `claude-<slug>`, `codex-default` / `codex-<name>`, or `agy-default` / `agy-<name>`.
+    /// `claude-default` / `claude-<slug>`, `codex-default` / `codex-<name>`, `grok-default` / `grok-<name>`, or `agy-default` / `agy-<name>`.
     public static func shimName(_ identity: Identity) -> String {
         switch identity.tool {
         case .claude: return identity.isDefault ? "claude-default" : "claude-" + identity.slug
         case .codex: return identity.isDefault ? "codex-default" : (identity.slug.hasPrefix("codex-") ? identity.slug : "codex-" + identity.slug)
+        case .grok: return identity.isDefault ? "grok-default" : (identity.slug.hasPrefix("grok-") ? identity.slug : "grok-" + identity.slug)
         case .antigravity: return identity.isDefault ? "agy-default" : "agy-" + identity.slug
         }
     }
@@ -121,6 +123,7 @@ public enum Launcher {
         switch tool {
         case .claude: "claude-"
         case .codex: "codex-"
+        case .grok: "grok-"
         case .antigravity: "agy-"
         }
     }
@@ -226,19 +229,20 @@ public enum Launcher {
         switch tool {
         case .claude: "CLAUDE_CONFIG_DIR"
         case .codex: "CODEX_HOME"
+        case .grok: "GROK_HOME"
         case .antigravity: nil
         }
     }
 
     /// The folder a login names to its tool, as the login inside the app names it. For Claude Code that is the
     /// recorded path in the form Ornetic starts the tool with: Claude Code names its Keychain entry after this
-    /// very text. For Codex it is the folder with every link resolved.
+    /// very text. For Codex and Grok Build it is the folder with every link resolved.
     static func loginFolder(_ ref: AccountRef) -> String? {
         switch ref.tool {
         // A path that does not start at the root is refused before it is put into its standard form, which
         // would quietly make it a full path below whatever folder the app runs in.
         case .claude: startsAtTheRoot(ref.recordedPath) ? AccountLoginProbe.startPath(ref.recordedPath) : nil
-        case .codex: ref.realPath
+        case .codex, .grok: ref.realPath
         case .antigravity: nil
         }
     }

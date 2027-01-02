@@ -8,6 +8,8 @@
 #                                   the app data folder and every working folder inside one throwaway root
 #   scripts/test.sh --codex-plugin-integration
 #                                   also qualifies the signed helper and native Codex operations in disposable homes
+#   scripts/test.sh --grok-plugin-integration
+#                                   also runs the offline Grok Build plugin CLI contract in disposable homes
 # Nothing here touches your real accounts, mouse or focus.
 set -uo pipefail
 cd "${0:A:h}/.."
@@ -16,6 +18,7 @@ for flag in "$@"; do
     --integration) export PD_INTEGRATION=1 ;;
     --plugin-integration) export PD_PLUGIN_INTEGRATION=1 ;;
     --codex-plugin-integration) export PD_CODEX_PLUGIN_INTEGRATION=1 ;;
+    --grok-plugin-integration) export PD_GROK_PLUGIN_INTEGRATION=1 ;;
     *) print -u2 -- "Unknown check: $flag"; exit 2 ;;
   esac
 done
@@ -71,6 +74,11 @@ out=$($bin pdctl plugins --codex --demo 2>&1); rc=$?
 print -r -- "$out"
 if (( rc != 0 )) || [[ "$out" != *"pstack@cursor-plugins"* || "$out" != *"status unknown"* ]]; then failed+=("Codex plugin demo"); fi
 
+step "pdctl plugins --grok --demo"
+out=$($bin pdctl plugins --grok --demo 2>&1); rc=$?
+print -r -- "$out"
+if (( rc != 0 )) || [[ "$out" != *"expo@claude-plugins-official"* || "$out" != *"Already loaded from Claude."* ]]; then failed+=("Grok plugin demo"); fi
+
 step "pdctl login-gate with nothing to check"
 # The check a Terminal login runs first is reached in the real program, and refuses when it is handed nothing.
 out=$($bin pdctl login-gate 2>&1); rc=$?
@@ -113,6 +121,7 @@ hit=$(guard_no_log_out) || codex_bad+=("log out: $hit")
 hit=$(guard_no_mcp_list) || codex_bad+=("mcp list: $hit")
 hit=$(guard_login_argument) || codex_bad+=("login argument outside SystemActions.swift: $hit")
 hit=$(guard_codex_no_output) || codex_bad+=("output read in Codex code: $hit")
+hit=$(guard_grok_no_output) || codex_bad+=("output read in Grok code: $hit")
 if (( ${#codex_bad} )); then print -rl -- "${codex_bad[@]}"; failed+=("Codex safety"); fi
 
 step "launch scripts hold only quoted values"
@@ -162,6 +171,11 @@ if [[ "${PD_CODEX_PLUGIN_INTEGRATION:-0}" == "1" ]]; then
   step "Codex plugin contract (offline, disposable accounts)"
   /usr/bin/python3 scripts/codex-plugin-supervisor-contract.py .build/debug/OrneticPluginSupervisor || failed+=("Codex plugin supervisor")
   /usr/bin/python3 scripts/codex-plugin-contract.py || failed+=("Codex plugin contract")
+fi
+
+if [[ "${PD_GROK_PLUGIN_INTEGRATION:-0}" == "1" ]]; then
+  step "Grok Build plugin contract (offline, disposable accounts)"
+  /usr/bin/python3 scripts/grok-plugin-contract.py || failed+=("Grok Build plugin contract")
 fi
 
 if (( ${#failed} )); then

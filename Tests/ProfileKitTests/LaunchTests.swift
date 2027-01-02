@@ -76,11 +76,12 @@ import Testing
         #!/bin/sh
         pwd -P > \(rawFolder.path.shellQuoted)
         printf '%s\\0' "$@" > \(rawArgs.path.shellQuoted)
-        { echo "dir=${CLAUDE_CONFIG_DIR-<unset>}"; echo "codex=${CODEX_HOME-<unset>}"; echo "pwd=$(pwd -P)"; echo "args=$*"; echo "x=${PD_X-}"; } > \(marker.path.shellQuoted)
+        { echo "dir=${CLAUDE_CONFIG_DIR-<unset>}"; echo "codex=${CODEX_HOME-<unset>}"; echo "grok=${GROK_HOME-<unset>}"; echo "pwd=$(pwd -P)"; echo "args=$*"; echo "x=${PD_X-}"; } > \(marker.path.shellQuoted)
 
         """, at: cli)
         env.claudePath = cli
         env.codexCommand = cli
+        env.grokCommand = cli
         env.antigravityCommand = cli
         return Rig(home: h, env: env, marker: marker, pdctlArgs: pdctlArgs, program: program, appStarted: appStarted,
                    rawFolder: rawFolder, rawArgs: rawArgs, canary: h.root.appendingPathComponent("canary"))
@@ -487,21 +488,34 @@ import Testing
         let startup: URL
     }
 
-    /// One start of a stand-in, as it wrote it down: the path it was started by, its arguments, and the two
+    /// One start of a stand-in, as it wrote it down: the path it was started by, its arguments, and the three
     /// folder variables as it saw them, nil when a variable was not there at all.
     struct Start: Equatable {
         var program: String
         var words: [String]
         var claudeFolder: String?
         var codexFolder: String?
+        var grokFolder: String?
 
-        func folder(_ tool: Identity.Tool) -> String? { tool == .codex ? codexFolder : claudeFolder }
+        func folder(_ tool: Identity.Tool) -> String? {
+            switch tool {
+            case .codex: codexFolder
+            case .grok: grokFolder
+            case .claude, .antigravity: claudeFolder
+            }
+        }
     }
 
     static let accountChanged = "Ornetic: this account changed. Nothing was started.\n"
 
     /// The variable's name is spelled out here, so a wrong name in the script cannot agree with itself.
-    func variable(_ tool: Identity.Tool) -> String { tool == .codex ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR" }
+    func variable(_ tool: Identity.Tool) -> String {
+        switch tool {
+        case .codex: "CODEX_HOME"
+        case .grok: "GROK_HOME"
+        case .claude, .antigravity: "CLAUDE_CONFIG_DIR"
+        }
+    }
 
     func title(_ tool: Identity.Tool, _ name: String = "Work") -> String { "\u{1B}]0;" + tool.appName + " · " + name + "\u{07}" }
 
@@ -510,7 +524,7 @@ import Testing
     /// A stand-in that adds one record to `record` each time it runs: every value ends with a zero byte, and the
     /// number of arguments comes before them, so no argument can pass for two.
     func recorder(_ record: URL, then rest: String = "") -> String {
-        "#!/bin/sh\nprintf '%s\\0' \"$0\" \"$#\" \"$@\" \"${CLAUDE_CONFIG_DIR+set}\" \"${CLAUDE_CONFIG_DIR-}\" \"${CODEX_HOME+set}\" \"${CODEX_HOME-}\" >> "
+        "#!/bin/sh\nprintf '%s\\0' \"$0\" \"$#\" \"$@\" \"${CLAUDE_CONFIG_DIR+set}\" \"${CLAUDE_CONFIG_DIR-}\" \"${CODEX_HOME+set}\" \"${CODEX_HOME-}\" \"${GROK_HOME+set}\" \"${GROK_HOME-}\" >> "
             + record.path.shellQuoted + "\n" + rest
     }
 
@@ -524,10 +538,11 @@ import Testing
             try #require(at + 1 < fields.count)
             let count = try #require(Int(fields[at + 1]))
             let end = at + 2 + count
-            try #require(end + 4 <= fields.count)
+            try #require(end + 6 <= fields.count)
             func folder(_ i: Int) -> String? { fields[i] == "set" ? fields[i + 1] : nil }
-            out.append(Start(program: fields[at], words: Array(fields[(at + 2)..<end]), claudeFolder: folder(end), codexFolder: folder(end + 2)))
-            at = end + 4
+            out.append(Start(program: fields[at], words: Array(fields[(at + 2)..<end]), claudeFolder: folder(end),
+                             codexFolder: folder(end + 2), grokFolder: folder(end + 4)))
+            at = end + 6
         }
         return out
     }
@@ -571,7 +586,8 @@ import Testing
         let ref: AccountRef
         let folder: String?
         if isDefault {
-            let dir = base.appendingPathComponent(tool == .codex ? ".codex" : ".claude")
+            let defName = tool == .codex ? ".codex" : (tool == .grok ? ".grok" : ".claude")
+            let dir = base.appendingPathComponent(defName)
             try FileOps.ensureDirectory(dir)
             ref = AccountRef(slug: slug, tool: tool, isDefault: true, recordedPath: dir.path, realPath: FileOps.realPath(dir),
                              folder: DirIdentity(device: 1, inode: 2))
@@ -582,7 +598,7 @@ import Testing
             try FileManager.default.createSymbolicLink(at: base.appendingPathComponent("link"), withDestinationURL: base.appendingPathComponent("accounts"))
             ref = AccountRef(slug: slug, tool: tool, isDefault: false, recordedPath: base.path + "/link/./" + folderName + "/",
                              realPath: FileOps.realPath(dir), folder: DirIdentity(device: 1, inode: 2))
-            folder = tool == .codex ? ref.realPath : base.path + "/link/" + folderName
+            folder = (tool == .codex || tool == .grok) ? ref.realPath : base.path + "/link/" + folderName
         }
 
         // The path has a space in it, as the app's own path can.
@@ -600,9 +616,10 @@ import Testing
         try executable("#!/bin/sh\n: > " + otherToolUsed.path.shellQuoted + "\n", at: other)
         env.claudePath = other
         env.codexCommand = other
+        env.grokCommand = other
 
         let launch = Launcher.LoginLaunch(ref: ref, name: name, cli: cli, agreed: agreed,
-                                          argument: argument ?? (tool == .codex ? "login" : "/login"))
+                                          argument: argument ?? ((tool == .codex || tool == .grok) ? "login" : "/login"))
         return LoginRig(home: h, env: env, launch: launch, folder: folder, program: program, gateStarts: gateStarts,
                         toolStarts: toolStarts, linkUsed: linkUsed, otherToolUsed: otherToolUsed,
                         canary: h.root.appendingPathComponent("canary"), startup: startup)
@@ -998,8 +1015,10 @@ import Testing
         let written: [(String, Change)] = [
             ("as it is", { _, _, _ in }),
             ("Codex", { l, _, _ in l.ref.tool = .codex }),
+            ("Grok Build", { l, _, _ in l.ref.tool = .grok }),
             ("a default account", { l, _, _ in l.ref.isDefault = true }),
             ("a default account of Codex", { l, _, _ in l.ref.tool = .codex; l.ref.isDefault = true }),
+            ("a default account of Grok Build", { l, _, _ in l.ref.tool = .grok; l.ref.isDefault = true }),
         ]
         for (name, change) in written {
             var launch = r.launch, env = r.env, program = r.program.path
@@ -1021,6 +1040,7 @@ import Testing
             ("a home folder that does not start at the root, default account", { l, e, _ in l.ref.isDefault = true; e.home = relativeHome }),
             ("a Claude Code folder that does not start at the root", { l, _, _ in l.ref.recordedPath = "relative/work" }),
             ("a Codex folder that does not start at the root", { l, _, _ in l.ref.tool = .codex; l.ref.realPath = "relative/work" }),
+            ("a Grok Build folder that does not start at the root", { l, _, _ in l.ref.tool = .grok; l.ref.realPath = "relative/work" }),
             ("a default account whose folder does not start at the root", { l, _, _ in l.ref.isDefault = true; l.ref.recordedPath = "relative/.claude" }),
             ("no argument for the tool", { l, _, _ in l.argument = "" }),
             ("an argument with a zero byte", { l, _, _ in l.argument = "/log\0in" }),

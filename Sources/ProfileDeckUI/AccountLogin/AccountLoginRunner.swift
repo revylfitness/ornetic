@@ -226,7 +226,7 @@ public enum AccountLoginRunner {
         switch tool {
         case .claude: LoginArguments.claudeCode
         case .codex: LoginArguments.codex
-        case .antigravity: nil
+        case .grok, .antigravity: nil
         }
     }
 
@@ -239,7 +239,7 @@ public enum AccountLoginRunner {
             return attemptFolder.path
         case .codex:
             return attemptFolder == nil ? "/" : nil
-        case .antigravity:
+        case .grok, .antigravity:
             return nil
         }
     }

@@ -8,7 +8,8 @@ import Testing
 @Suite struct AccountLoginTextTests {
     typealias Text = AccountLoginText
 
-    static let tools: [Identity.Tool] = [.claude, .codex]
+    static let inAppTools: [Identity.Tool] = [.claude, .codex]
+    static let checkedTools: [Identity.Tool] = [.claude, .codex, .grok]
 
     /// F1 to F20 as agreed, with "{cli}" and "{account}" where a name goes in.
     static let failures: [Int: String] = [
@@ -34,20 +35,28 @@ import Testing
         20: "Ornetic couldn't confirm that {cli} stopped. Logins stay off until it has.",
     ]
 
-    /// W1 to W4 as agreed.
+    /// W1 to W5 as agreed.
     static let warnings: [Int: String] = [
         1: "This account already has a Codex login. Codex removes it as soon as a new login starts. If the new login isn't finished, the account has no login until you log in again.",
         2: "This account already has a Claude Code login. A new login replaces it. Ornetic hasn't confirmed that the current login is kept if the new one isn't finished.",
         3: "Ornetic couldn't check whether this account has a login. If it has one, a new login can remove it.",
         4: "This account's settings change how it logs in, so Ornetic can't start the login here and can't check whether the account already has a login. A login in Terminal follows those settings and can replace a login the account has.",
+        5: "This account already has a Grok Build login. A new login replaces it. Ornetic hasn't confirmed that the current login is kept if the new one isn't finished.",
     ]
 
-    static func cli(_ tool: Identity.Tool) -> String { tool == .claude ? "Claude Code" : "Codex" }
+    static func cli(_ tool: Identity.Tool) -> String {
+        switch tool {
+        case .claude: "Claude Code"
+        case .codex: "Codex"
+        case .grok: "Grok Build"
+        case .antigravity: "Antigravity"
+        }
+    }
 
     @Test func everyResultTextF1ToF20IsThereOnce() throws {
         #expect(AccountLoginFailure.allCases.map(\.number) == Array(1...20))
         #expect(Self.failures.count == 20)
-        for tool in Self.tools {
+        for tool in Self.checkedTools {
             var texts: [String] = []
             for f in AccountLoginFailure.allCases {
                 let want = try #require(Self.failures[f.number])
@@ -61,23 +70,24 @@ import Testing
         }
     }
 
-    @Test func everyWarningW1ToW4IsThereOnce() throws {
-        #expect(AccountLoginWarning.allCases.map(\.number) == Array(1...4))
+    @Test func everyWarningW1ToW5IsThereOnce() throws {
+        #expect(AccountLoginWarning.allCases.map(\.number) == Array(1...5))
         #expect(AccountLoginWarning.codexHasLogin.number == 1 && AccountLoginWarning.claudeHasLogin.number == 2)
         #expect(AccountLoginWarning.cantTell.number == 3 && AccountLoginWarning.specialSettings.number == 4)
+        #expect(AccountLoginWarning.grokHasLogin.number == 5)
         var texts: [String] = []
         for w in AccountLoginWarning.allCases {
             let got = Text.warning(w)
             #expect(got == Self.warnings[w.number], "W\(w.number)")
             texts.append(got)
         }
-        #expect(Set(texts).count == 4)
+        #expect(Set(texts).count == 5)
     }
 
     @Test func theListOfAllTextsHoldsEachOneExactlyOnce() {
         let all = Text.all(account: "Work")
         var named = Set<String>()
-        for tool in Self.tools {
+        for tool in Self.checkedTools {
             for f in AccountLoginFailure.allCases {
                 let t = Text.failure(f, tool: tool, account: "Work")
                 named.insert(t)
@@ -98,7 +108,7 @@ import Testing
         ]
         for t in others { #expect(all.filter { $0 == t }.count == 1, "\"\(t)\"") }
         named.formUnion(others)
-        for tool in Self.tools {
+        for tool in Self.inAppTools {
             if let hint = Text.hint(tool) {
                 named.insert(hint)
                 #expect(all.filter { $0 == hint }.count == 1)

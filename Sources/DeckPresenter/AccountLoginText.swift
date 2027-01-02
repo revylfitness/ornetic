@@ -47,7 +47,7 @@ public enum AccountLoginFailure: Int, Hashable, Sendable, CaseIterable {
     public var number: Int { rawValue }
 }
 
-/// The four warnings before a login in Terminal (W1 to W4).
+/// The five warnings before a login in Terminal (W1 to W5).
 public enum AccountLoginWarning: Int, Hashable, Sendable, CaseIterable {
     /// W1: a Codex account that has a login.
     case codexHasLogin = 1
@@ -57,6 +57,8 @@ public enum AccountLoginWarning: Int, Hashable, Sendable, CaseIterable {
     case cantTell
     /// W4: the account's settings change how it logs in.
     case specialSettings
+    /// W5: a Grok Build account that has a login.
+    case grokHasLogin
 
     public var number: Int { rawValue }
 }
@@ -68,6 +70,7 @@ public enum AccountLoginText {
         switch tool {
         case .claude: "Claude Code"
         case .codex: "Codex"
+        case .grok: "Grok Build"
         case .antigravity: "Antigravity"
         }
     }
@@ -89,7 +92,7 @@ public enum AccountLoginText {
         switch tool {
         case .claude: "If the browser shows a code to paste, close it and press Open Terminal."
         case .codex: "If the browser says device codes are not allowed for this account, close it and press Open Terminal."
-        case .antigravity: nil
+        case .grok, .antigravity: nil
         }
     }
 
@@ -150,6 +153,8 @@ public enum AccountLoginText {
             "Ornetic couldn't check whether this account has a login. If it has one, a new login can remove it."
         case .specialSettings:
             "This account's settings change how it logs in, so Ornetic can't start the login here and can't check whether the account already has a login. A login in Terminal follows those settings and can replace a login the account has."
+        case .grokHasLogin:
+            "This account already has a Grok Build login. A new login replaces it. Ornetic hasn't confirmed that the current login is kept if the new one isn't finished."
         }
     }
 
@@ -161,17 +166,18 @@ public enum AccountLoginText {
         "Not available for this version of \(cli(tool)). Log In opens Terminal."
     }
 
-    /// Every text above, for the two CLIs that have a login window, with `account` as the account's name.
+    /// Every text above, for the CLIs that have checked or in-app logins, with `account` as the account's name.
     public static func all(account: String) -> [String] {
-        let tools: [Identity.Tool] = [.claude, .codex]
+        let inAppTools: [Identity.Tool] = [.claude, .codex]
+        let checkedTools: [Identity.Tool] = [.claude, .codex, .grok]
         var out = [logInNow, title(account), whichAccount(account), checkBrowser, enterCode, onlyIfYouStarted,
                    cancel, openTerminal, close, tryAgain, cancelled, settingsSwitch]
-        out += tools.compactMap(hint)
-        out += tools.map(finished)
-        for f in AccountLoginFailure.allCases { out += tools.map { failure(f, tool: $0, account: account) } }
+        out += inAppTools.compactMap(hint)
+        out += inAppTools.map(finished)
+        for f in AccountLoginFailure.allCases { out += checkedTools.map { failure(f, tool: $0, account: account) } }
         out += [AccountLoginState?.none, .hasLogin, .noLogin].map(stateLine)
         out += AccountLoginWarning.allCases.map(warning)
-        out += tools.map(available) + tools.map(notAvailable)
+        out += inAppTools.map(available) + inAppTools.map(notAvailable)
         var seen = Set<String>()
         return out.filter { seen.insert($0).inserted }
     }

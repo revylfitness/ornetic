@@ -337,14 +337,21 @@ import Testing
             let d = try Deps.demo(s, root: root)
             #expect(d.env.codexPathsAreInside(tmp))
             #expect(d.env.codexSystemConfig.resolvingSymlinksInPath().path.hasPrefix(tmp))
+            #expect(d.env.grokSystemConfig.resolvingSymlinksInPath().path.hasPrefix(tmp))
             #expect(d.env.defaultCodexHome.resolvingSymlinksInPath().path.hasPrefix(tmp))
+            #expect(d.env.defaultGrokHome.resolvingSymlinksInPath().path.hasPrefix(tmp))
             #expect(d.env.codexCommand == nil && d.env.codexService == nil && d.env.chatGPTApp == nil)
+            #expect(d.env.grokCommand == nil && d.env.grokApp == nil)
         }
         let demo = try DemoHome.build(root: root)
         #expect(demo.codexPathsAreInside(tmp))
         var real = PDEnvironment(home: root, appSupport: root)
         real.codexSystemConfig = URL(fileURLWithPath: "/etc/codex/config.toml")
         #expect(!real.codexPathsAreInside(tmp), "the real system file is caught")
+        var realGrok = PDEnvironment(home: root, appSupport: root)
+        realGrok.codexSystemConfig = root.appendingPathComponent("etc/codex/config.toml")
+        realGrok.grokSystemConfig = URL(fileURLWithPath: "/etc/grok/config.toml")
+        #expect(!realGrok.codexPathsAreInside(tmp), "the real Grok system file is caught")
     }
 
     @Test func settingsSaveAndLoad() throws {

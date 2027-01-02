@@ -98,9 +98,13 @@ struct Ctx: Sendable {
     }
 }
 
+public enum PluginProviderTab: String, CaseIterable, Sendable {
+    case claude, codex, grok
+}
+
 @MainActor @Observable
 public final class AppModel {
-    var showingCodexPlugins = false
+    public var pluginProviderTab: PluginProviderTab = .claude
     public let deps: Deps
     public let actions: SystemActions
     public var env: PDEnvironment { deps.env }
@@ -160,8 +164,8 @@ public final class AppModel {
     @ObservationIgnored private var started = false
     /// Whether a Ornetic window is on screen or minimised. Always true without the menu bar icon.
     @ObservationIgnored public private(set) var showingWindow = true
-    /// "Add Codex" waits for the first window after a login launch.
-    @ObservationIgnored private var codexWaiting = false
+    /// "Add Codex" / "Add Grok Build" waits for the first window after a login launch.
+    @ObservationIgnored private var adoptionWaiting = false
     /// How a rescan reads the machine (tests slow it down or count it).
     @ObservationIgnored var loader: @Sendable (Deps) -> DeckInput = { d in
         DeckInput.load(env: d.env, runner: d.runner, store: d.store, probes: d.probes)
@@ -256,24 +260,27 @@ public final class AppModel {
 
     // MARK: Loading
 
-    /// Runs once, from the app delegate. `deferCodex` (a login launch): "Add Codex" waits until a window shows.
+    /// Runs once, from the app delegate. `deferCodex` (a login launch): adoption waits until a window shows.
     public func start(deferCodex: Bool = false) async {
         guard !started else { return }
         started = true
-        if !deps.isDemo { Launcher.cleanup(env); CodexCheck.cleanLeftovers(env) }
+        if !deps.isDemo { Launcher.cleanup(env); CodexCheck.cleanLeftovers(env); GrokCheck.cleanLeftovers(env) }
         await refresh()
-        if deferCodex && !showingWindow { codexWaiting = true } else { await adoptCodexIfNeeded() }
+        if !deps.isDemo {
+            let d = deps
+            let notes = await Task.detached { () -> [String] in
+                var reg = Registry.load(d.env)
+                let s = MachineScan.run(d.env, registry: &reg, probes: d.probes)
+                return PlanExecutor(env: d.env, runner: d.runner, identities: s.identities).reconcile()
+            }.value
+            if !notes.isEmpty { await refresh() }
+        }
+        if deferCodex && !showingWindow { adoptionWaiting = true }
+        else { await adoptCodexIfNeeded(); await adoptGrokIfNeeded() }
         guard !deps.isDemo else {
             if CheckRule.watches(isDemo: true, menuBarAvailable: menuBarAvailable) { startWatching() }
             return
         }
-        let d = deps
-        let notes = await Task.detached { () -> [String] in
-            var reg = Registry.load(d.env)
-            let s = MachineScan.run(d.env, registry: &reg, probes: d.probes)
-            return PlanExecutor(env: d.env, runner: d.runner, identities: s.identities).reconcile()
-        }.value
-        if !notes.isEmpty { await refresh() }
         startWatching()
         startPluginAuto()
     }
@@ -431,7 +438,11 @@ public final class AppModel {
         guard shown, started else { return }
         Task {
             await refresh()
-            if codexWaiting { codexWaiting = false; await adoptCodexIfNeeded() }
+            if adoptionWaiting {
+                adoptionWaiting = false
+                await adoptCodexIfNeeded()
+                await adoptGrokIfNeeded()
+            }
         }
     }
 
@@ -467,6 +478,8 @@ public final class AppModel {
             logIn(slug, reference: nil)
         case .undo(let id): Task { await undo(id) }
         case .codexSkills(let slug): Task { await addNewCodexSkills(slug) }
+        case .grokSkills(let slug): Task { await addNewGrokSkills(slug) }
+        case .grokAgents(let slug): Task { await addNewGrokAgents(slug) }
         case .antigravitySkills(let slug): Task { await addNewAntigravitySkills(slug) }
         }
     }
@@ -638,6 +651,29 @@ public final class AppModel {
         do { try s.save(env); self.input?.settings = s } catch { show(error) }
     }
 
+    /// "Add Grok Build", once: the default `~/.grok` home keeps in step with the shared list without writing
+    /// anything to disk. Never re-runs even after Undo; skips silently if kept separate.
+    public func adoptGrokIfNeeded() async {
+        guard let input, let catalog = input.catalog, !input.settings.grokAdded,
+              let grok = input.scan.identities.first(where: { $0.isGrok && $0.isDefault }),
+              let st = input.scan.status(grok.slug), case .ok = st.config.status else { return }
+        let slug = grok.slug
+        var ok = true
+        if catalog.profiles[slug] == nil && !input.settings.keptSeparate.contains(slug) {
+            ok = await execute { ctx in
+                guard let base = ctx.catalog, base.profiles[slug] == nil,
+                      !ctx.settings.keptSeparate.contains(slug),
+                      let new = Deck.adoptGrok(slug, scan: ctx.scan, catalog: base, report: ctx.report) else { return nil }
+                let plan = Deck.changePlan(scan: ctx.scan, old: ctx.report(base), new: ctx.report(new), title: "Add Grok Build")
+                return (plan, new)
+            }
+        }
+        guard ok else { return }
+        var s = AppSettings.load(env)
+        s.grokAdded = true
+        do { try s.save(env); self.input?.settings = s } catch { show(error) }
+    }
+
     /// Keeps an account's servers in step with the shared list, or stops. Stopping removes nothing from the
     /// account; starting adds the shared servers it lacks, as "Use an existing folder…" does. Stopping also
     /// remembers the account is kept separate on purpose, so the menu doesn't ask about it; starting forgets that.
@@ -737,6 +773,9 @@ public final class AppModel {
         if tool == .codex {
             i = try CodexAccountMaker.create(name: name, env: env, registry: &reg, catalog: &cat, keepInStep: useShared)
             if useShared { extra = Self.codexSharedOps(env, i) }
+        } else if tool == .grok {
+            i = try GrokAccountMaker.create(name: name, env: env, registry: &reg, catalog: &cat, keepInStep: useShared)
+            if useShared { extra = Self.grokSharedOps(env, i) }
         } else {
             let cfg = LinkConfig.load(env)
             i = try ProfileManager.create(name: name, env: env, registry: &reg, catalog: &cat, linkItems: useShared ? cfg.enabledItems : [], linkSource: cfg.source)
@@ -769,6 +808,31 @@ public final class AppModel {
         return ops
     }
 
+    /// A new Grok Build account's shared setup: `AGENTS.md` → `CLAUDE.md`, per-skill links, and per-agent links.
+    nonisolated static func grokSharedOps(_ env: PDEnvironment, _ i: Identity) -> [PlanOp] {
+        let source = LinkConfig.load(env).source
+        var ops: [PlanOp] = []
+        if FileOps.exists(source.appendingPathComponent(CodexSkills.sharedInstructions)),
+           LinkInspector.status(name: CodexSkills.instructions, folder: i.dir, source: source, sourceName: CodexSkills.sharedInstructions) == .missing {
+            var op = PlanOp(kind: .link, identitySlug: i.slug, name: CodexSkills.instructions, sourcePath: source.path)
+            op.linkSourceName = CodexSkills.sharedInstructions
+            ops.append(op)
+        }
+        let skills = CodexSkills.survey(env, codexHome: i.dir, tool: .grok)
+        if skills.folderProblem == nil {
+            var op = PlanOp(kind: .linkList, identitySlug: i.slug, name: "skills", argument: "on")
+            op.linkItems = CodexSkills.linkItems(skills.free)
+            ops.append(op)
+        }
+        let agents = GrokAgents.survey(env, grokHome: i.dir)
+        if agents.folderProblem == nil {
+            var op = PlanOp(kind: .linkList, identitySlug: i.slug, name: "agents", argument: "on")
+            op.linkItems = GrokAgents.linkItems(agents.free)
+            ops.append(op)
+        }
+        return ops
+    }
+
     /// Whether `name` has anything in it to name an account with.
     public static func isNamed(_ name: String) -> Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -777,20 +841,20 @@ public final class AppModel {
     /// Where a new account named `name` would live.
     public func newFolder(for name: String, tool: Identity.Tool = .claude) -> String {
         if tool == .codex { return CodexAccountMaker.folderText(forName: name) }
+        if tool == .grok { return GrokAccountMaker.folderText(forName: name) }
         // An empty name still makes a slug, so ask the name itself.
         guard AppModel.isNamed(name) else { return "~/.claude_name" }
         return "~/.claude_" + Slug.sanitize(name).replacingOccurrences(of: "-", with: "_")
     }
 
     /// Adds a folder chosen by the user as an account. Returns false if they cancelled.
-    public func addExistingFolder() async throws -> Bool {
+    public func addExistingFolder(preferredTool: Identity.Tool = .claude) async throws -> Bool {
         guard let url = actions.chooseFolder(prompt: "Add Account") else { return false }
         try env.ensureAppDirs()
         var reg = Registry.load(env)
         let path = url.standardizedFileURL.path
         guard !reg.entries.contains(where: { $0.path == path }) else { throw PDError.precondition("That folder is already an account.") }
-        // Its kind comes from what's inside it (a folder with neither kind's files is Claude's).
-        let tool = ProfileScanner.kind(ofFolder: url)
+        let tool = ProfileScanner.kind(ofFolder: url, fallback: preferredTool)
         let slug = Slug.unique(Slug.make(forFolder: url, home: env.home, isDefault: false, tool: tool),
                                taken: Set(reg.entries.map(\.slug)).union(Slug.reserved).union(["claude-explicit"]))
         reg.entries.append(Registry.Entry(path: path, slug: slug, displayName: url.lastPathComponent, colorIndex: reg.entries.count % 8, manual: true, tool: tool))
@@ -903,6 +967,8 @@ public final class AppModel {
         guard let input, let i = identity(slug) else { return nil }
         guard !LinkInspector.isSource(folder: i.dir, source: input.shared.folder) else { return "This account holds the shared files and cannot be removed." }
         guard !busy else { return "Another change is still running." }
+        guard let appLock = AppLock.tryAcquire(env).lock else { return AppLock.busyMessage }
+        defer { appLock.release() }
         do {
             var reg = Registry.load(env)
             var cat = Catalog.load(env) ?? Catalog()

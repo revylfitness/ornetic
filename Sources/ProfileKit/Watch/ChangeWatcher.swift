@@ -118,10 +118,13 @@ public final class ChangeWatcher: @unchecked Sendable {
     public static func watchedFiles(env: PDEnvironment, identities: [Identity]) -> [URL] {
         // Plugin sync's own files: what the coordinator ran, the switches, and plans another copy saved.
         let codexStore = CPStore(env: env)
+        let grokStore = GPStore(env: env)
         var urls: [URL] = [env.catalogFile, env.registryFile, env.linksFile,
                            env.pluginJournalFile, env.pluginPrefsFile, env.pluginPlansDir,
                            codexStore.plans, codexStore.journal, codexStore.journalHead,
-                           env.appSupport.appendingPathComponent("codex-plugin-prefs.json")]
+                           env.appSupport.appendingPathComponent("codex-plugin-prefs.json"),
+                           grokStore.plans, grokStore.journal, grokStore.journalHead,
+                           env.appSupport.appendingPathComponent("grok-plugin-prefs.json")]
         for i in identities {
             urls.append(i.configFile(home: env.home))
             if i.isCodex {
@@ -154,6 +157,26 @@ public final class ChangeWatcher: @unchecked Sendable {
                 let skills = CodexSkills.skillsFolder(codexHome: i.dir)
                 for l in CodexSkills.record(env, slug: i.slug).links where CodexSkills.validName(l.name) {
                     urls.append(skills.appendingPathComponent(l.name))
+                }
+                continue
+            }
+            if i.isGrok {
+                urls.append(i.dir)
+                urls.append(i.dir.appendingPathComponent(CodexSkills.instructions))
+                urls.append(i.dir.appendingPathComponent(CodexSkills.sharedInstructions))
+                urls.append(i.dir.appendingPathComponent("installed-plugins/registry.json"))
+                urls.append(i.dir.appendingPathComponent("plugins"))
+                urls.append(i.dir.appendingPathComponent("marketplace-cache"))
+                urls.append(i.dir.appendingPathComponent("agents"))
+                urls.append(CodexSkills.recordFile(env, slug: i.slug, tool: .grok))
+                let skills = CodexSkills.skillsFolder(codexHome: i.dir)
+                for l in CodexSkills.record(env, slug: i.slug, tool: .grok).links where CodexSkills.validName(l.name) {
+                    urls.append(skills.appendingPathComponent(l.name))
+                }
+                urls.append(GrokAgents.recordFile(env, slug: i.slug))
+                let agents = GrokAgents.agentsFolder(grokHome: i.dir)
+                for l in GrokAgents.record(env, slug: i.slug).links where GrokAgents.validFileName(l.name) {
+                    urls.append(agents.appendingPathComponent(l.name))
                 }
                 continue
             }
@@ -194,6 +217,8 @@ public final class ChangeWatcher: @unchecked Sendable {
         }
         // New profile folders: represent the candidate list as fake paths so adds/removes change the fingerprint.
         for c in ProfileScanner.candidateFolders(home: env.home) { urls.append(c) }
+        for c in ProfileScanner.grokCandidateFolders(home: env.home) { urls.append(c) }
+        urls.append(env.defaultGrokHome)
         var seen = Set<String>()
         return urls.filter { seen.insert($0.path).inserted }
     }

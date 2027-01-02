@@ -27,10 +27,26 @@ public enum Snapshotter {
                 try CodexPluginDemo.populate(deps.env)
                 let model = AppModel(deps: deps, actions: RecordedActions(chosenFolder: nil))
                 model.loadNow()
-                model.showingCodexPlugins = true
+                model.pluginProviderTab = .codex
                 model.go(.item(.page(.plugins)))
                 for dark in [false, true] {
                     let file = out.appendingPathComponent(dark ? "codex-plugins-dark.png" : "codex-plugins-light.png")
+                    try renderWindow(HomeView().environment(model), size: CGSize(width: WindowSetup.windowWidth, height: 1320),
+                                     dark: dark, to: file)
+                }
+                return 0
+            }
+            if args.contains("--grok-plugins") {
+                let root = FileManager.default.temporaryDirectory.appendingPathComponent("ornetic-grok-snapshot-" + UUID().uuidString)
+                defer { try? FileManager.default.removeItem(at: root) }
+                let deps = try Deps.demo(.grok, root: root)
+                try GrokPluginDemo.populate(deps.env)
+                let model = AppModel(deps: deps, actions: RecordedActions(chosenFolder: nil))
+                model.loadNow()
+                model.pluginProviderTab = .grok
+                model.go(.item(.page(.plugins)))
+                for dark in [false, true] {
+                    let file = out.appendingPathComponent(dark ? "grok-plugins-dark.png" : "grok-plugins-light.png")
                     try renderWindow(HomeView().environment(model), size: CGSize(width: WindowSetup.windowWidth, height: 1320),
                                      dark: dark, to: file)
                 }
@@ -51,13 +67,14 @@ public enum Snapshotter {
                 if let found = list?.found.first {
                     shots.append(("server-found", { model.go(.server(found.name)) }))
                 }
-                if s == .allSame || s == .realClone || s == .codex {
+                if s == .allSame || s == .realClone || s == .codex || s == .grok {
                     for page in SetupPage.sidebar.dropFirst() {
                         shots.append((page.rawValue, { model.go(.item(.page(page))) }))
                     }
-                    // For Codex: its own account page; otherwise the first two accounts.
-                    let codexAccounts = model.accounts.filter { model.identity($0.id)?.isCodex == true }
-                    for a in s == .codex ? codexAccounts : Array(model.accounts.prefix(2)) {
+                    let specialAccounts = model.accounts.filter {
+                        s == .codex ? model.identity($0.id)?.isCodex == true : model.identity($0.id)?.isGrok == true
+                    }
+                    for a in (s == .codex || s == .grok) ? specialAccounts : Array(model.accounts.prefix(2)) {
                         shots.append(("account-\(a.id)", { model.go(.item(.account(a.id))) }))
                     }
                 } else if let a = model.accounts.first(where: { model.attention.accounts.contains($0.id) }) {
@@ -120,14 +137,14 @@ public enum Snapshotter {
                     }
                     views.append(("app-settings", AnyView(SettingsView()), CGSize(width: 560, height: 460)))
                 }
-                if s == .codex {
+                if s == .codex || s == .grok {
                     views.append(("app-settings", AnyView(SettingsView()), CGSize(width: 560, height: 460)))
                 }
                 if s == .allSame {
                     // The menu bar switches, with both of macOS's notes showing.
                     views.append(("app-settings-menubar", AnyView(SettingsView()), CGSize(width: 560, height: 520)))
                 }
-                if s == .failedChange || s == .allSame || s == .codex {
+                if s == .failedChange || s == .allSame || s == .codex || s == .grok {
                     views.append(("history", AnyView(SettingsView()), CGSize(width: 560, height: 460)))
                 }
                 if let row = model.servers.first(where: { $0.usesKeys }) ?? model.servers.first {

@@ -18,6 +18,11 @@ public struct PDEnvironment: Sendable, Equatable {
     /// Codex's machine-wide settings (`/etc/codex/config.toml`), read before a write to spot a clash. The demo points
     /// it inside its own folder.
     public var codexSystemConfig = URL(fileURLWithPath: "/etc/codex/config.toml")
+    /// Grok Build's command-line build (`grok`) and desktop app, once found. Nil in the demo and in tests.
+    public var grokCommand: URL?
+    public var grokApp: URL?
+    /// Grok Build's machine-wide settings (`/etc/grok/config.toml`). The demo points it inside its own folder.
+    public var grokSystemConfig = URL(fileURLWithPath: "/etc/grok/config.toml")
     /// Antigravity's command-line build (`agy`) and desktop app, once found. Nil in the demo and in tests.
     public var antigravityCommand: URL?
     public var antigravityApp: URL?
@@ -54,6 +59,9 @@ public struct PDEnvironment: Sendable, Equatable {
         env.codexCommand = codex.command
         env.codexService = codex.service
         env.chatGPTApp = codex.chatGPTApp
+        let grok = GrokLocator.locate(home: home, path: env.childPATH)
+        env.grokCommand = grok.command
+        env.grokApp = grok.app
         let agy = AntigravityLocator.locate(home: home, path: env.childPATH)
         env.antigravityCommand = agy.command
         env.antigravityApp = agy.app
@@ -113,6 +121,7 @@ public struct PDEnvironment: Sendable, Equatable {
     public var pluginPrefsFile: URL { appSupport.appendingPathComponent("plugin-prefs.json") }
     public var pluginPrefsLock: URL { appSupport.appendingPathComponent("plugin-prefs.lock") }
     public var pluginFingerprintKey: URL { appSupport.appendingPathComponent("plugin-fingerprint.key") }
+    public var grokPluginFingerprintKey: URL { appSupport.appendingPathComponent("grok-plugin-fingerprint.key") }
     /// The one working folder plugin commands run from. It must stay empty.
     public var pluginCwd: URL { appSupport.appendingPathComponent("plugin-cwd") }
 
@@ -133,6 +142,11 @@ public struct PDEnvironment: Sendable, Equatable {
     /// The default Codex home, `~/.codex`.
     public var defaultCodexHome: URL { home.appendingPathComponent(".codex") }
 
+    // MARK: Grok Build paths
+
+    /// The default Grok Build home, `~/.grok`.
+    public var defaultGrokHome: URL { home.appendingPathComponent(".grok") }
+
     // MARK: Antigravity paths
 
     /// The default Antigravity global configuration folder, `~/.gemini/config`.
@@ -140,7 +154,8 @@ public struct PDEnvironment: Sendable, Equatable {
 
     /// Whether every external tool path is either unset or inside `root` (the demo and tests).
     public func codexPathsAreInside(_ root: String) -> Bool {
-        [codexCommand, codexService, chatGPTApp, codexSystemConfig, antigravityCommand, antigravityApp].allSatisfy { u in
+        [codexCommand, codexService, chatGPTApp, codexSystemConfig, grokCommand, grokApp, grokSystemConfig,
+         antigravityCommand, antigravityApp].allSatisfy { u in
             guard let u else { return true }
             return u.resolvingSymlinksInPath().path.hasPrefix(root)
         }
@@ -171,6 +186,32 @@ public enum CodexLocator {
         let apps = ["/Applications/ChatGPT.app", home.appendingPathComponent("Applications/ChatGPT.app").path]
         let app = apps.first { FileOps.isDirectory(URL(fileURLWithPath: $0)) }.map { URL(fileURLWithPath: $0) }
         return Found(command: command, service: service, chatGPTApp: app)
+    }
+}
+
+/// Finds Grok Build's command-line build (`grok`, never `grok-build`) and desktop app.
+public enum GrokLocator {
+    public struct Found: Sendable, Equatable {
+        public var command: URL?
+        public var app: URL?
+    }
+
+    public static func locate(home: URL, path: String) -> Found {
+        let fm = FileManager.default
+        var command: URL?
+        var tried = Set<String>()
+        let candidates = path.split(separator: ":").map { URL(fileURLWithPath: String($0)).appendingPathComponent("grok").path }
+            + [home.appendingPathComponent(".grok/bin/grok").path,
+               home.appendingPathComponent(".local/bin/grok").path,
+               "/opt/homebrew/bin/grok", "/usr/local/bin/grok"]
+        for c in candidates where tried.insert(c).inserted {
+            if fm.isExecutableFile(atPath: c) && !FileOps.isDirectory(URL(fileURLWithPath: c)) {
+                command = URL(fileURLWithPath: c); break
+            }
+        }
+        let apps = ["/Applications/Grok Build.app", home.appendingPathComponent("Applications/Grok Build.app").path]
+        let app = apps.first { FileOps.isDirectory(URL(fileURLWithPath: $0)) }.map { URL(fileURLWithPath: $0) }
+        return Found(command: command, app: app)
     }
 }
 
@@ -223,6 +264,10 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public var codexAdded: Bool = false
     /// Settings ▸ General ▸ "codex-<name> commands". Off by default.
     public var codexCommands: Bool = false
+    /// Whether the default Grok Build home has been added to the shared list once. Never re-runs, even after Undo.
+    public var grokAdded: Bool = false
+    /// Settings ▸ General ▸ "grok-<name> commands". Off by default.
+    public var grokCommands: Bool = false
     /// Accounts the menu bar's "Keep Separate" was chosen for, or whose "Use shared servers" switch was turned off:
     /// the menu doesn't offer to share their servers again until that switch changes.
     public var keptSeparate: [String] = []
@@ -263,6 +308,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
         lastAccount = try c.decodeIfPresent(String.self, forKey: .lastAccount)
         codexAdded = try c.decodeIfPresent(Bool.self, forKey: .codexAdded) ?? false
         codexCommands = try c.decodeIfPresent(Bool.self, forKey: .codexCommands) ?? false
+        grokAdded = try c.decodeIfPresent(Bool.self, forKey: .grokAdded) ?? false
+        grokCommands = try c.decodeIfPresent(Bool.self, forKey: .grokCommands) ?? false
         keptSeparate = try c.decodeIfPresent([String].self, forKey: .keptSeparate) ?? []
         showInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showInMenuBar) ?? true
         notifyOutside = try c.decodeIfPresent(Bool.self, forKey: .notifyOutside) ?? true

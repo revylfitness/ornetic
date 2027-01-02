@@ -97,6 +97,18 @@ extension Presenter {
             return StatusLine(text: "\(Copy.count(n, "new shared skill")) \(n == 1 ? "isn't" : "aren't") in Codex yet.",
                               button: "Add", intent: .codexSkills(slug: slug), allGood: false)
         }
+        if let g = i.shared.grok[slug] {
+            if g.skills.skillsOn, g.skills.folderProblem == nil, !g.skills.missing.isEmpty {
+                let n = g.skills.missing.count
+                return StatusLine(text: "\(Copy.count(n, "new shared skill")) \(n == 1 ? "isn't" : "aren't") in Grok Build yet.",
+                                  button: "Add", intent: .grokSkills(slug: slug), allGood: false)
+            }
+            if g.agents.agentsOn, g.agents.folderProblem == nil, !g.agents.missing.isEmpty {
+                let n = g.agents.missing.count
+                return StatusLine(text: "\(Copy.count(n, "new shared agent")) \(n == 1 ? "isn't" : "aren't") in Grok Build yet.",
+                                  button: "Add", intent: .grokAgents(slug: slug), allGood: false)
+            }
+        }
         if let a = i.shared.antigravity[slug], a.skillsOn, a.folderProblem == nil, !a.missing.isEmpty {
             let n = a.missing.count
             return StatusLine(text: "\(Copy.count(n, "new shared skill")) \(n == 1 ? "isn't" : "aren't") in Antigravity yet.",

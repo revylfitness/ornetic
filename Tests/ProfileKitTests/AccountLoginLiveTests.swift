@@ -599,7 +599,7 @@ import Testing
 
     @Test func theLinkPolicyIsTheOneTheListNamesForClaudeCode() throws {
         let builtIn = AccountLoginCapabilities.builtIn
-        let policy = AccountLoginLinkPolicy.claudeCode_2_1_348
+        let policy = AccountLoginLinkPolicy.claudeCode_2_1_358
         #expect(Deps.linkPolicy(in: builtIn) == policy)
         #expect(Deps.linkPolicy(in: AccountLoginCapabilities.none) == nil)
 
@@ -641,7 +641,7 @@ import Testing
         // Two policies that differ are as good as none.
         var list = AccountLoginCapabilities.builtIn
         var second = try #require(list.clis.first { $0.tool == .claude })
-        var other = AccountLoginLinkPolicy.claudeCode_2_1_348
+        var other = AccountLoginLinkPolicy.claudeCode_2_1_358
         other.path = "/another"
         second.route = .claudeLink(other)
         list.clis.append(second)
@@ -659,7 +659,7 @@ import Testing
 
         let parts = try #require(Deps.relayParts(builtIn, helper: helper))
         #expect(parts.helper == helper)
-        #expect(parts.policy == AccountLoginLinkPolicy.claudeCode_2_1_348)
+        #expect(parts.policy == AccountLoginLinkPolicy.claudeCode_2_1_358)
         let without = try #require(Deps.relayParts(builtIn, helper: nil))
         #expect(without.helper == nil)
 

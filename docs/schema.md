@@ -19,6 +19,14 @@ Secret **values** are never stored in any of these files. They live only in Keyc
 | `plugin-prefs.json` | The plugin switches |
 | `plugin-prefs.lock` | Lock taken while `plugin-prefs.json` changes |
 | `plugin-fingerprint.key` | Key for the settings hashes in plugin plans and the plugin journal |
+| `codex-skills/<slug>.json` | Recorded shared skill links for a Codex account |
+| `grok-skills/<slug>.json` | Recorded shared skill links for a Grok Build account |
+| `grok-agents/<slug>.json` | Recorded shared per-agent `*.md` links for a Grok Build account |
+| `grok-plugin-plans/<gp-id>/` | Sealed Grok Build plugin review (`plan.json`), frozen Git mirrors, and isolated staging |
+| `grok-plugin-journal.jsonl` | Authenticated hash-chained log of Grok Build plugin sync operations |
+| `grok-plugin-journal-head.json` | Atomic checkpoint for `grok-plugin-journal.jsonl` |
+| `grok-plugin-prefs.json` | Grok Build plugin follow-group, skip, and opt-out preferences |
+| `grok-plugin-fingerprint.key` | Dedicated 32-byte HMAC key for Grok Build plugin history and config digests |
 | `plugin-cwd/` | Empty working folder for `claude plugin` commands |
 | `plugin-sets.json` | Older builds only; not read or written now |
 | `connectors.json` | Per-account connector checklist |

@@ -15,11 +15,11 @@ import Testing
 
     static let closing = "Continue only if you started this login in Codex. If a website or another person gave you this code, cancel."
 
-    /// The fourteen lines Codex 0.172.0 wrote when the code step was recorded, colour codes included.
+    /// The fourteen lines Codex 0.180.0 wrote when the code step was recorded, colour codes included.
     static func lines(code: String = code) -> [String] {
         [
             "",
-            "Welcome to Codex [v\(gray)0.172.0\(reset)]",
+            "Welcome to Codex [v\(gray)0.180.0\(reset)]",
             "\(gray)OpenAI's command-line coding agent\(reset)",
             "",
             "Follow these steps to sign in with ChatGPT using device code authorization:",
@@ -37,7 +37,7 @@ import Testing
 
     static func text(_ lines: [String] = lines()) -> String { lines.map { $0 + "\n" }.joined() }
     static func bytes(_ s: String) -> [UInt8] { Array(s.utf8) }
-    static func fresh() -> Prompt { Prompt(.codex_0_172_0) }
+    static func fresh() -> Prompt { Prompt(.codex_0_180_0) }
 
     /// The whole text in one read at time zero.
     static func whole(_ s: String) -> (Step, Prompt) {
@@ -157,14 +157,14 @@ import Testing
 
     @Test func neverMoreThanEightLinesOr4096BytesBeforeTheBlock() {
         let block = Array(Self.lines()[7...])
-        var many = Prompt.Recorded.codex_0_172_0
+        var many = Prompt.Recorded.codex_0_180_0
         many.before = (1...9).map { "line \($0)" }
         var p = Prompt(many)
         #expect(Self.shown(p.read(Self.bytes(Self.text(Array(many.before.prefix(8)) + block)), at: 0)) == Self.code)
         var q = Prompt(many)
         #expect(q.read(Self.bytes(Self.text(many.before + block)), at: 0) == .refused)
 
-        var wide = Prompt.Recorded.codex_0_172_0
+        var wide = Prompt.Recorded.codex_0_180_0
         wide.before = (1...4).map { String(repeating: "\($0)", count: 1200) }
         var r = Prompt(wide)
         #expect(Self.shown(r.read(Self.bytes(Self.text(Array(wide.before.prefix(3)) + block)), at: 0)) == Self.code)
@@ -172,11 +172,11 @@ import Testing
         #expect(s.read(Self.bytes(Self.text(wide.before + block)), at: 0) == .refused)
 
         // The limit is exact. Each line counts with its line end: 4096 bytes pass, one more fails.
-        var edge = Prompt.Recorded.codex_0_172_0
+        var edge = Prompt.Recorded.codex_0_180_0
         edge.before = [String(repeating: "a", count: 2047), String(repeating: "b", count: 2047)]
         var t = Prompt(edge)
         #expect(Self.shown(t.read(Self.bytes(Self.text(edge.before + block)), at: 0)) == Self.code)
-        var over = Prompt.Recorded.codex_0_172_0
+        var over = Prompt.Recorded.codex_0_180_0
         over.before = [String(repeating: "a", count: 2047), String(repeating: "b", count: 2048)]
         var u = Prompt(over)
         #expect(u.read(Self.bytes(Self.text(over.before + block)), at: 0) == .refused)
@@ -503,7 +503,7 @@ import Testing
     }
 
     @Test func theRecordedLinesAreTheOnesFromTheSource() {
-        let r = Prompt.Recorded.codex_0_172_0
+        let r = Prompt.Recorded.codex_0_180_0
         #expect(r.before.count == 7 && r.before.count <= Prompt.beforeLines)
         #expect(r.before.map { $0.utf8.count + 1 }.reduce(0, +) <= Prompt.beforeBytes)
         #expect(r.address == "   https://auth.openai.com/codex/device")

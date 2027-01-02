@@ -6,6 +6,8 @@ public enum DemoScenario: String, CaseIterable, Sendable {
     case allSame, realClone, firstRun, removedOutside, editedOutside, invalid, onlyOnOne, missingKey, failedChange, openSessions, hiddenAccount, thirtyServers
     /// The four Claude accounts plus the default Codex home (`DemoCodex`), added the way the app adds it at launch.
     case codex
+    /// The four Claude accounts plus the default Grok Build home (`DemoGrok`), added the way the app adds it at launch.
+    case grok
 
     public struct World: Sendable {
         public var env: PDEnvironment
@@ -37,6 +39,7 @@ public enum DemoScenario: String, CaseIterable, Sendable {
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         var env = PDEnvironment(home: root, appSupport: root.appendingPathComponent("AppSupport"), claudePath: URL(fileURLWithPath: "/usr/bin/true"))
         env.codexSystemConfig = root.appendingPathComponent("etc/codex/config.toml")
+        env.grokSystemConfig = root.appendingPathComponent("etc/grok/config.toml")
         try env.ensureAppDirs()
 
         var accounts: [Account] = [
@@ -87,6 +90,14 @@ public enum DemoScenario: String, CaseIterable, Sendable {
                                       codexHome: root.appendingPathComponent(".codex_uitest").path)]
             for k in accounts.indices { accounts[k].servers["search"] = S.stdio("npx", ["-y", "@demo/search-mcp"], env: ["SOURCE": "${SOURCE}"]) }
             secrets["SOURCE"] = "demo"
+        case .grok:
+            let app = root.appendingPathComponent("Apps/Grok Build.app")
+            try fm.createDirectory(at: app, withIntermediateDirectories: true)
+            env.grokApp = app
+            sessions = [ClaudeSession(pid: 4301, configDir: nil, bundleID: "com.apple.Terminal", cwd: root.path, tool: .grok,
+                                      grokHome: root.appendingPathComponent(".grok_uitest").path)]
+            for k in accounts.indices { accounts[k].servers["search"] = S.stdio("npx", ["-y", "@demo/search-mcp"], env: ["SEARCH_TOKEN": "${SEARCH_TOKEN}"]) }
+            secrets["SEARCH_TOKEN"] = "demo"
         default: break
         }
 
@@ -146,6 +157,19 @@ public enum DemoScenario: String, CaseIterable, Sendable {
             }
             var settings = AppSettings.load(env)
             settings.codexAdded = true
+            try settings.save(env)
+        case .grok:
+            try DemoGrok.write(root: root)
+            try DemoGrok.writeSkillsAndAgents(root: root)
+            let scan = after()
+            let c = Catalog.load(env)!
+            let report = { (cat: Catalog) in PlanBuilder.driftReport(env: env, scan: scan, catalog: cat, canonicalizer: nil) }
+            if let new = Deck.adoptGrok("grok", scan: scan, catalog: c, report: report) {
+                var plan = Deck.changePlan(scan: scan, old: report(c), new: report(new), title: "Add Grok Build")
+                PlanExecutor(env: env, runner: world.runner, identities: scan.identities).apply(&plan, newCatalog: new)
+            }
+            var settings = AppSettings.load(env)
+            settings.grokAdded = true
             try settings.save(env)
         default: break
         }

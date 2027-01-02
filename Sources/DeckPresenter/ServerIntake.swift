@@ -264,6 +264,9 @@ public enum ServerIntake {
                 recognised = true
                 if w[2] == "add", let e = claudeAdd(Array(w.dropFirst(3))) { found.append(e) }
                 else if w[2] == "add-json", let e = claudeAddJSON(Array(w.dropFirst(3))) { found.append(e) }
+            } else if program == "grok", w.count >= 3, w[1] == "mcp", w[2] == "add" {
+                recognised = true
+                if let e = grokAdd(Array(w.dropFirst(3))) { found.append(e) }
             } else if program == "code" || program == "code-insiders", let i = w.firstIndex(of: "--add-mcp"), i + 1 < w.count {
                 recognised = true
                 if let o = object(w[i + 1]), let e = entries(o) { found.append(contentsOf: e) }
@@ -290,6 +293,75 @@ public enum ServerIntake {
         }
         guard rest.count >= 2, let o = object(rest[1]), isDefinition(o) else { return nil }
         return (rest[0], o)
+    }
+
+    static func grokAdd(_ w: [String]) -> (name: String?, raw: [String: JSONValue])? {
+        var transport: String?
+        var explicitURL: String?
+        var env: [String: JSONValue] = [:]
+        var headers: [String: JSONValue] = [:]
+        var positional: [String] = []
+        var command: [String] = []
+        var i = 0
+        func stdioSoFar() -> Bool { explicitURL == nil && (transport == nil || transport == "stdio") }
+        while i < w.count {
+            let a = w[i]
+            if a == "--" { command = Array(w[(i + 1)...]); break }
+            if positional.count >= 2, stdioSoFar(), !isAddress(positional[1]) { positional.append(a); i += 1; continue }
+            var flag = a
+            var inline: String?
+            if a.hasPrefix("--"), let eq = a.firstIndex(of: "=") {
+                flag = String(a[..<eq]); inline = String(a[a.index(after: eq)...])
+            }
+            func value() -> String? {
+                if let inline { return inline }
+                guard i + 1 < w.count else { return nil }
+                i += 1
+                return w[i]
+            }
+            switch flag {
+            case "-t", "--transport": transport = value()?.lowercased()
+            case "--url": explicitURL = value()
+            case "-s", "--scope", "--cwd": _ = value()
+            case "-e", "--env":
+                var pairs = [value()].compactMap { $0 }
+                while i + 1 < w.count, isAssignment(w[i + 1]) { i += 1; pairs.append(w[i]) }
+                for kv in pairs {
+                    guard let eq = kv.firstIndex(of: "=") else { continue }
+                    env[String(kv[..<eq])] = .string(String(kv[kv.index(after: eq)...]))
+                }
+            case "-H", "--header":
+                if let kv = value(), let c = kv.firstIndex(of: ":") {
+                    headers[String(kv[..<c]).trimmingCharacters(in: .whitespaces)] =
+                        .string(String(kv[kv.index(after: c)...]).trimmingCharacters(in: .whitespaces))
+                }
+            default:
+                if a.hasPrefix("-") && a.count > 1 { break }
+                positional.append(a)
+            }
+            i += 1
+        }
+        guard let name = positional.first else { return nil }
+        var o: [String: JSONValue] = [:]
+        if let explicitURL {
+            if let transport { o["type"] = .string(transport == "streamable-http" ? "http" : transport) }
+            o["url"] = .string(explicitURL)
+            if !headers.isEmpty { o["headers"] = .object(headers) }
+            return (name, o)
+        }
+        let rest = command.isEmpty ? Array(positional.dropFirst()) : command
+        guard let target = rest.first else { return nil }
+        let remote = transport.map { $0 != "stdio" } ?? (command.isEmpty && isAddress(target))
+        if remote {
+            if let transport { o["type"] = .string(transport == "streamable-http" ? "http" : transport) }
+            o["url"] = .string(target)
+            if !headers.isEmpty { o["headers"] = .object(headers) }
+        } else {
+            o["command"] = .string(target)
+            if rest.count > 1 { o["args"] = .array(rest.dropFirst().map { .string($0) }) }
+            if !env.isEmpty { o["env"] = .object(env) }
+        }
+        return (name, o)
     }
 
     static func claudeAdd(_ w: [String]) -> (name: String?, raw: [String: JSONValue])? {
@@ -644,9 +716,11 @@ public enum ServerIntake {
 
     // MARK: Keys
 
-    /// Names a key may never take: they would change how Claude itself runs.
+    /// Names a key may never take: they would change how Claude, Codex or Grok Build runs.
     static func isReserved(_ v: String) -> Bool {
-        v.hasPrefix("ANTHROPIC_") || v.hasPrefix("CLAUDE_") || v.hasPrefix("DYLD_") || v.hasSuffix("_PROXY")
+        v.hasPrefix("ANTHROPIC_") || v.hasPrefix("CLAUDE_") || v.hasPrefix("CODEX_")
+            || v.hasPrefix("GROK_") || v.hasPrefix("XAI_")
+            || v.hasPrefix("DYLD_") || v.hasSuffix("_PROXY")
             || ["PATH", "HOME", "USER", "SHELL", "NODE_OPTIONS"].contains(v)
     }
 
